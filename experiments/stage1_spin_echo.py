@@ -1,9 +1,12 @@
-"""Stage 1: ideal hard-pulse spin echo (no gradients, no slices). SI units: s, Hz, rad."""
+"""Stage 1: ideal hard-pulse spin echo (no gradients, no slices). SI units: s, Hz, rad.
+Run from the project root: .venv/Scripts/python.exe -m experiments.stage1_spin_echo"""
 from pathlib import Path
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+
+from src.bloch import rotate, relax, hard_pulse
 
 # ---------------------------------------------------------------- parameters
 # Each isochromat is a small group of spins that all see the same local field,
@@ -19,20 +22,7 @@ k_180 = int(round(TE / 2 / dt))       # step index of the 180 (t = 9 ms)
 k_TE = int(round(TE / dt))            # step index of the echo (t = 18 ms)
 t = np.arange(n_steps + 1) * dt       # time grid, t[k] = k*dt
 
-X, Y, Z = np.eye(3)                   # unit axes
-
-
-def rotate(M, n, a):
-    """Left-handed rotation (gamma > 0) of every column of M (3 x N) about unit
-    axis n by angle a (scalar or length-N array, one angle per isochromat):
-        M' = M cos a - (n x M) sin a + n (n . M)(1 - cos a)
-    This is Rodrigues' formula with the sign of the sin term flipped, which is
-    the clockwise sense in which positive-gamma spins precess about B."""
-    n = np.asarray(n, float).reshape(3, 1)
-    c, s = np.cos(a), np.sin(a)
-    n_cross_M = np.cross(n, M, axis=0)
-    n_dot_M = np.sum(n * M, axis=0)
-    return M * c - n_cross_M * s + n * n_dot_M * (1 - c)
+PR = dict(T1=T1, T2=T2, M0=M0)        # relaxation parameters for relax()
 
 
 # ---------------------------------------------------------------- simulation
@@ -40,11 +30,8 @@ def rotate(M, n, a):
 M = np.zeros((3, N))
 M[2] = M0
 
-# Exact per-step relaxation factors (solution of the Bloch relaxation terms
-# over one dt, so no time-step error from relaxation itself).
-E1, E2 = np.exp(-dt / T1), np.exp(-dt / T2)
-# Precession angle per step for each isochromat: phase = 2*pi*df*t.
-dphi = 2 * np.pi * df * dt
+# Off-resonance field along z for each isochromat, as gamma*B = 2*pi*df (rad/s).
+bz = 2 * np.pi * df
 
 S = np.zeros(n_steps + 1)
 C = np.zeros(n_steps + 1)             # phase coherence, see coherence()
@@ -70,23 +57,22 @@ def coherence(M):
 
 # t = 0: 90 deg excitation about +y tips M from +z into the transverse plane
 # (with this left-handed convention +z goes to -x). All isochromats in phase.
-M = rotate(M, Y, np.pi / 2)
+M = hard_pulse(M, "y", 90)
 S[0], C[0] = signal(M), coherence(M)
 snaps[0] = M[:, fan_idx].copy()
 
 for k in range(1, n_steps + 1):
     # Free precession: each isochromat rotates about +z at its own offset,
     # so they fan out (dephase) and the net transverse vector shrinks (FID).
-    M = rotate(M, Z, dphi)
-    # Relaxation: transverse decays with T2 (irreversible spin-spin loss);
-    # longitudinal recovers toward M0 with T1.
-    M[0:2] *= E2
-    M[2] = M[2] * E1 + M0 * (1 - E1)
+    M = rotate(M, 0.0, 0.0, bz, dt)
+    # Exact relaxation over dt: transverse decays with T2 (irreversible
+    # spin-spin loss); longitudinal recovers toward M0 with T1.
+    M = relax(M, dt, PR)
     # t = TE/2: 180 deg refocusing pulse about +x mirrors each transverse vector
     # (My -> -My), turning accumulated phase +phi into -phi. Continued precession
     # then unwinds the phase, so all isochromats realign at t = TE: the echo.
     if k == k_180:
-        M = rotate(M, X, np.pi)
+        M = hard_pulse(M, "x", 180)
     S[k], C[k] = signal(M), coherence(M)
     if k in snap_k:
         snaps[k] = M[:, fan_idx].copy()
