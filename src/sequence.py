@@ -1,0 +1,127 @@
+"""Spin-echo sequence built from the Bloch operators (SI units)."""
+import json
+from pathlib import Path
+
+import numpy as np
+
+from src.bloch import apply_rf, grad_lobe, relax, rotate
+from src.metrics import fwhm
+from src.pulses import sinc_pulse, g90
+
+K = 4                                   # crusher sub-isochromats per position
+Z_GRID = np.arange(-400, 401) * 0.05e-3  # default positions: +-20 mm, dz = 0.05 mm
+G_MIN, G_MAX, G_STEP = 0.30, 1.00, 0.025  # 180 gradient scale scan for optimise_g180
+FRAC = 0.95                             # echo FWHM must stay >= FRAC * f90
+G180_PATH = Path(__file__).resolve().parent.parent / "results" / "g180.json"
+G180_RULE = "largest g in the scan whose echo FWHM (voxel-averaged |Mxy|) >= frac * f90 (FWHM after 90 + rephase)"
+
+
+# Crushers: equal gradient lobes on both sides of the 180 dephase each voxel over
+# a full cycle. We model the intra-voxel spread with K copies of each position,
+# with copy j rotated by 2*pi*j/K at each crusher.
+# - Spin-echo path: the 180 conjugates the first crusher's phase and the second
+#   adds it back, so the net is 0 and the path survives.
+# - FID made by the 180 itself (Mz tipped into the transverse plane): it gets only
+#   the second phase, so it averages to zero over the K copies.
+
+def tile_grid(z, K):
+    """Positions for K copies: zt = [z, z, ..., z] (copy j fills block j)."""
+    return np.tile(np.asarray(z, float), K)
+
+
+def crush(M, nz, K):
+    """Rotate copy j about z by 2*pi*j/K."""
+    return rotate(M, 0.0, 0.0, np.repeat(2 * np.pi * np.arange(K) / K, nz), 1.0)
+
+
+def voxel_avg(M, K):
+    """Average over the K copies (what one voxel contributes): 3 x Nz."""
+    return M.reshape(3, K, -1).mean(axis=1)
+
+
+def excite(M, zt, n, zk, P, rephase_frac=0.5):
+    """90 deg about y (phase 90) with G90, then the rephasing lobe."""
+    shape, G = sinc_pulse(n, P['tau'], P['dt']), g90(P)
+    Tp = 2 * n * P['tau']
+    M = apply_rf(M, zt, shape, 90, 90, G, zk, P)
+    return grad_lobe(M, zt, -rephase_frac * G * Tp)
+
+
+def spin_echo(M, zt, n, zk, g, P, K=K, rephase_frac=0.5):
+    """One TR of a spin echo. Times are measured from the centre of the 90:
+      90 (-Tp/2..Tp/2) | rephase | relax to the 180 start | crush |
+      180 about x with g*G90 (TE/2 +- Tp/2) | crush | relax to TE -> echo |
+      relax until the next 90 would start (TRmin - Tp/2).
+    The 180's own gradient is symmetric about its centre, so it refocuses itself.
+    g < 1 widens the 180 slice (thickness is proportional to 1/gradient)."""
+    Tp = 2 * n * P['tau']
+    assert P['TE'] / 2 - Tp >= 0, "pulses overlap: TE/2 < Tp"
+    assert P['TRmin'] - P['TE'] - Tp / 2 >= 0, "TRmin too short"
+    nz = M.shape[1] // K
+    shape, G = sinc_pulse(n, P['tau'], P['dt']), g90(P)
+    M = excite(M, zt, n, zk, P, rephase_frac)
+    M = relax(M, P['TE'] / 2 - Tp, P)
+    M = crush(M, nz, K)
+    M = apply_rf(M, zt, shape, 180, 0, g * G, zk, P)
+    M = crush(M, nz, K)
+    M = relax(M, P['TE'] / 2 - Tp / 2, P)
+    M_echo = M.copy()
+    M_end = relax(M, P['TRmin'] - P['TE'] - Tp / 2, P)
+    return M_echo, M_end
+
+
+def equilibrium(N, P):
+    M = np.zeros((3, N)); M[2] = P['M0']
+    return M
+
+
+def optimise_g180(n, P, frac=FRAC, z=Z_GRID, K=K):
+    """Choose the 180 gradient scale g. At g = 1 the refocusing profile is narrower
+    than the 90's excitation profile, so the echo slice is too thin. Scan
+    g = 0.30..1.00 and return the largest g whose echo FWHM is still >= frac * f90.
+    Returns (g_opt, gs, echo_fwhms, f90)."""
+    zt = tile_grid(z, K)
+    Mx = voxel_avg(excite(equilibrium(zt.size, P), zt, n, 0.0, P), K)
+    f90 = fwhm(z, np.hypot(Mx[0], Mx[1]))
+    gs = np.round(np.arange(G_MIN, G_MAX + 1e-9, G_STEP), 3)
+    fws = np.empty(gs.size)
+    for i, g in enumerate(gs):
+        Me = voxel_avg(spin_echo(equilibrium(zt.size, P), zt, n, 0.0, g, P, K)[0], K)
+        fws[i] = fwhm(z, np.hypot(Me[0], Me[1]))
+    ok = fws >= frac * f90
+    g_opt = gs[ok].max() if ok.any() else np.nan
+    return g_opt, gs, fws, f90
+
+
+# ---------------------------------------------------------------- g180 cache
+def g180_settings(P, frac=FRAC, z=Z_GRID, K=K):
+    """Everything that determines g_opt. A cached result is only valid if these match."""
+    return dict(rule=G180_RULE, frac=frac, g_min=G_MIN, g_max=G_MAX, g_step=G_STEP,
+                grid=dict(z_min_m=float(z[0]), z_max_m=float(z[-1]),
+                          dz_m=round(float(z[1] - z[0]), 12), nz=int(z.size), K=K),
+                params={k: P[k] for k in ("T1", "T2", "M0", "TE", "tau", "thk", "dt")})
+
+
+def read_g180(path=G180_PATH):
+    """Cached g180 results as a dict ({} if the file does not exist)."""
+    path = Path(path)
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def write_g180(data, path=G180_PATH):
+    path = Path(path)
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(data, indent=2))
+
+
+def load_g_opt(n, P, path=G180_PATH):
+    """g_opt for sinc order n from the cache, after checking its settings still match."""
+    d = read_g180(path)
+    if not d:
+        raise FileNotFoundError(f"{path} missing: run "
+                                "python -m experiments.stage4_single_slice --rescan")
+    stored = {k: d.get(k) for k in g180_settings(P)}
+    if stored != json.loads(json.dumps(g180_settings(P))):
+        raise ValueError(f"{path} was made with different settings: rescan with "
+                         "python -m experiments.stage4_single_slice --rescan")
+    return d["g_opt"][str(n)]
