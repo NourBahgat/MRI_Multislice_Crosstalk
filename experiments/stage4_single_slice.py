@@ -13,8 +13,8 @@ from src.bloch import P, apply_rf
 from src.metrics import fwhm, slice_metrics
 from src.pulses import sinc_pulse, g90
 from src.sequence import (Z_GRID as z, equilibrium, excite, optimise_g180,
-                          spin_echo, tile_grid, voxel_avg, g180_settings,
-                          load_g_opt, read_g180, write_g180, G180_PATH)
+                          spin_echo, tile_grid, voxel_avg, load_g180_entry,
+                          save_g180_entry, G180_PATH)
 
 NS = (2, 3, 4)
 PAPER_S = {2: 771.08, 3: 779.92, 4: 747.85}
@@ -32,28 +32,24 @@ args = ap.parse_args()
 
 
 def scan_from_cache():
-    """{n: (g_opt, gs, fws, f90)} from results/g180.json, or None if missing/stale."""
+    """{n: (g_opt, gs, fws, f90)} from results/g180.json, or None if any entry is missing."""
     try:
-        d = read_g180()
-        return {n: (load_g_opt(n, P), np.array(d["scan"][str(n)]["g"]),
-                    np.array(d["scan"][str(n)]["echo_fwhm_mm"]) * 1e-3,
-                    d["f90_mm"][str(n)] * 1e-3) for n in NS}
-    except (FileNotFoundError, ValueError, KeyError) as e:
-        print(f"cache not usable ({type(e).__name__}): rescanning")
+        out = {}
+        for n in NS:
+            e = load_g180_entry(n, P)
+            out[n] = (e["g_opt"], np.array(e["scan"]["g"]),
+                      np.array(e["scan"]["echo_fwhm_mm"]) * 1e-3, e["f90_mm"] * 1e-3)
+        return out
+    except KeyError as e:
+        print(f"cache not usable ({e}): rescanning")
         return None
 
 
 scans = None if args.rescan else scan_from_cache()
 if scans is None:
     scans = {n: optimise_g180(n, P) for n in NS}
-    d = read_g180()                     # keep other entries (e.g. n2_paper_match)
-    d.update(g180_settings(P))
-    d["g_opt"] = {str(n): float(scans[n][0]) for n in NS}
-    d["f90_mm"] = {str(n): round(float(scans[n][3]) * 1e3, 6) for n in NS}
-    d["scan"] = {str(n): {"g": [float(g) for g in scans[n][1]],
-                          "echo_fwhm_mm": [round(float(f) * 1e3, 6) for f in scans[n][2]]}
-                 for n in NS}
-    write_g180(d)
+    for n in NS:
+        save_g180_entry(n, P, *scans[n])  # other entries (e.g. n2_paper_match) are kept
     print(f"saved {G180_PATH}")
 else:
     print(f"loaded g_opt from {G180_PATH}")

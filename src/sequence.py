@@ -95,12 +95,24 @@ def optimise_g180(n, P, frac=FRAC, z=Z_GRID, K=K):
 
 
 # ---------------------------------------------------------------- g180 cache
-def g180_settings(P, frac=FRAC, z=Z_GRID, K=K):
-    """Everything that determines g_opt. A cached result is only valid if these match."""
-    return dict(rule=G180_RULE, frac=frac, g_min=G_MIN, g_max=G_MAX, g_step=G_STEP,
+# g_opt depends only on the pulse and the scan settings, not on the tissue
+# (T1, T2, M0). Entries are keyed by those pulse settings, so a cached g stays
+# valid when tissue parameters change, and different pulses can sit side by side.
+
+def g180_settings(n, P, window="none", rephase_frac=0.5, frac=FRAC, z=Z_GRID, K=K):
+    """Everything that determines g_opt for sinc order n (tissue parameters excluded)."""
+    return dict(n=n, tau=P['tau'], thk=P['thk'], dt=P['dt'], window=window,
+                rephase_frac=rephase_frac, rule=G180_RULE, frac=frac,
+                g_min=G_MIN, g_max=G_MAX, g_step=G_STEP,
                 grid=dict(z_min_m=float(z[0]), z_max_m=float(z[-1]),
-                          dz_m=round(float(z[1] - z[0]), 12), nz=int(z.size), K=K),
-                params={k: P[k] for k in ("T1", "T2", "M0", "TE", "tau", "thk", "dt")})
+                          dz_m=round(float(z[1] - z[0]), 12), nz=int(z.size)), K=K)
+
+
+def g180_key(st):
+    g = st['grid']
+    return (f"n{st['n']}_tau{st['tau']}_thk{st['thk']}_dt{st['dt']}_win-{st['window']}"
+            f"_reph{st['rephase_frac']}_frac{st['frac']}_g{st['g_min']}:{st['g_max']}:{st['g_step']}"
+            f"_z{g['z_min_m']}:{g['z_max_m']}:{g['dz_m']}_K{st['K']}")
 
 
 def read_g180(path=G180_PATH):
@@ -115,17 +127,29 @@ def write_g180(data, path=G180_PATH):
     path.write_text(json.dumps(data, indent=2))
 
 
-def load_g_opt(n, P, path=G180_PATH):
-    """g_opt for sinc order n from the cache, after checking its settings still match."""
+def load_g180_entry(n, P, path=G180_PATH, **kw):
+    """Cache entry {settings, g_opt, f90_mm, scan} for these pulse settings, or raise."""
+    st = json.loads(json.dumps(g180_settings(n, P, **kw)))
+    e = read_g180(path).get("entries", {}).get(g180_key(st))
+    if e is None or e["settings"] != st:
+        raise KeyError(f"no g180 entry for {g180_key(st)} in {path}: run "
+                       "python -m experiments.stage4_single_slice --rescan")
+    return e
+
+
+def load_g_opt(n, P, path=G180_PATH, **kw):
+    """g_opt for sinc order n from the cache (pulse settings must match)."""
+    return load_g180_entry(n, P, path, **kw)["g_opt"]
+
+
+def save_g180_entry(n, P, g_opt, gs, fws, f90, path=G180_PATH, **kw):
+    """Store one optimisation result; other entries are kept."""
+    st = g180_settings(n, P, **kw)
     d = read_g180(path)
-    if not d:
-        raise FileNotFoundError(f"{path} missing: run "
-                                "python -m experiments.stage4_single_slice --rescan")
-    stored = {k: d.get(k) for k in g180_settings(P)}
-    if stored != json.loads(json.dumps(g180_settings(P))):
-        raise ValueError(f"{path} was made with different settings: rescan with "
-                         "python -m experiments.stage4_single_slice --rescan")
-    return d["g_opt"][str(n)]
+    d.setdefault("entries", {})[g180_key(st)] = dict(
+        settings=st, g_opt=float(g_opt), f90_mm=round(float(f90) * 1e3, 6),
+        scan=dict(g=[float(g) for g in gs], echo_fwhm_mm=[round(float(f) * 1e3, 6) for f in fws]))
+    write_g180(d, path)
 
 
 # ---------------------------------------------------------------- multislice

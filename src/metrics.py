@@ -49,3 +49,17 @@ def summarise(per_slice, S0):
     return dict(mean_pct=100 * S.mean() / S0, sd=sd, sd_pct=100 * sd / S0,
                 cv_pct=100 * sd / S.mean(), odd_pct=pct(lambda k: k % 2 == 1),
                 even_pct=pct(lambda k: k % 2 == 0), rest_pct=pct(lambda k: k >= 2))
+
+
+def improvement(rel_best, rel_other):
+    """Improvement in percentage points (guide section 9.6): 100 * (rel_best - rel_other),
+    where rel = value / single-slice value (e.g. mean S / S0)."""
+    return 100 * (rel_best - rel_other)
+
+
+def two_level_sd(clean, damaged, n_clean, n_damaged):
+    """Sample SD (ddof=1) of a set made of n_clean values equal to `clean` and
+    n_damaged values equal to `damaged` (guide section 8.2):
+        SD = |clean - damaged| * sqrt(n_clean * n_damaged / (N (N - 1))),  N = n_clean + n_damaged."""
+    N = n_clean + n_damaged
+    return abs(clean - damaged) * np.sqrt(n_clean * n_damaged / (N * (N - 1)))
