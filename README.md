@@ -63,27 +63,27 @@ All quantities are in SI units (s, T, m, rad). The default parameters are the pa
 
 **Bloch equation.** Written in the rotating frame, with $\mathbf b = \gamma \mathbf B$ in rad/s:
 
-$$
+```math
 \frac{d\mathbf M}{dt} = \mathbf M \times \mathbf b
 - \begin{pmatrix} M_x/T_2 \\ M_y/T_2 \\ (M_z - M_0)/T_1 \end{pmatrix}.
-$$
+```
 
 **Sign convention.** With $\gamma > 0$, spins precess clockwise (left-handed) about the field.
 Over a step $\Delta t$ in which $\mathbf b$ is constant, the field term is an exact rotation by $\theta = |\mathbf b|\Delta t$ about $\mathbf n = \mathbf b/|\mathbf b|$:
 
-$$
+```math
 \mathbf M' = \mathbf M\cos\theta - (\mathbf n\times\mathbf M)\sin\theta + \mathbf n(\mathbf n\cdot\mathbf M)(1-\cos\theta).
-$$
+```
 
 This is Rodrigues' formula with the sign of the $\sin$ term flipped.
 One consequence: a 90° pulse about $+y$ takes $+z$ to $-x$.
 
 **Relaxation.** Relaxation over a time $t$ is applied exactly:
 
-$$
+```math
 M_{x,y} \leftarrow M_{x,y}\,e^{-t/T_2},\qquad
 M_z \leftarrow M_z\,e^{-t/T_1} + M_0\,(1-e^{-t/T_1}).
-$$
+```
 
 **Time stepping.** Each time step applies the rotation and then the relaxation.
 This is a first-order operator splitting, so its error is proportional to $\Delta t$ (verified in Stage 2).
@@ -101,18 +101,18 @@ This is a first-order operator splitting, so its error is proportional to $\Delt
 
 **Signal.** The recorded signal is the normalised vector sum of the transverse magnetisation:
 
-$$
+```math
 S(t) = \frac{1}{N}\Big|\sum_j (M_{x,j} + iM_{y,j})\Big|.
-$$
+```
 
 **Analytic solution.** The 180° pulse reverses the phase each isochromat has gained, so the phases unwind and all isochromats realign at TE.
 For $N$ evenly spaced offsets (spacing $\delta f$), the sum of phasors is a Dirichlet kernel:
 
-$$
+```math
 S(t) = \left|\frac{\sin(N\pi\,\delta f\,\tau)}{N\sin(\pi\,\delta f\,\tau)}\right| e^{-t/T_2},
 \qquad
 \tau = \begin{cases} t, & t < \mathrm{TE}/2 \\ |t-\mathrm{TE}|, & t > \mathrm{TE}/2 \end{cases}
-$$
+```
 
 Here $\tau$ is the effective dephasing time.
 
@@ -122,9 +122,9 @@ Here $\tau$ is the effective dephasing time.
 - The phase coherence $C = |\sum M_{xy}| / \sum |M_{xy}|$ equals exactly 1 at $t = $ TE.
 - The maximum of $|S|$ comes 0.30 ms *before* TE. Near TE the kernel is flat, but $e^{-t/T_2}$ still has a slope, so their product peaks slightly early:
 
-$$
+```math
 \Delta t_{\max} \approx -\frac{3}{T_2(\pi B)^2} = -0.298\ \text{ms},\qquad B = N\delta f.
-$$
+```
 
 ![Stage 1 signal](figures/stage1_signal.png)
 
@@ -147,12 +147,12 @@ The operators are:
 **Independent check.** The rotate-then-relax steps are compared with the exact solution of the full Bloch equation.
 That solution is the matrix exponential of the augmented $4\times4$ system:
 
-$$
+```math
 \frac{d}{dt}\begin{pmatrix}\mathbf M\\1\end{pmatrix}
 =\begin{pmatrix}A & \mathbf c\\ 0 & 0\end{pmatrix}\begin{pmatrix}\mathbf M\\1\end{pmatrix},\quad
 A=\begin{pmatrix}-1/T_2 & b_z & -b_y\\ -b_z & -1/T_2 & b_x\\ b_y & -b_x & -1/T_1\end{pmatrix},\quad
 \mathbf c=\begin{pmatrix}0\\0\\M_0/T_1\end{pmatrix}.
-$$
+```
 
 | Test | Result |
 |---|---|
@@ -171,34 +171,34 @@ $$
 
 **Pulse shape.** The RF envelope is a truncated sinc with $n$ zero crossings on each side of its centre. Its duration is $T_p = 2n\tau$:
 
-$$
+```math
 a(t) = \mathrm{sinc}(t/\tau) = \frac{\sin(\pi t/\tau)}{\pi t/\tau},\qquad |t| \le n\tau.
-$$
+```
 
 **Slice-select gradient.** The Fourier transform of $a(t)$ is close to a rectangle of width $1/\tau$ Hz.
 Under a gradient $G$, frequency maps to position as $f = \bar\gamma G z$, where $\bar\gamma = \gamma/2\pi$.
 A slice of thickness thk therefore needs:
 
-$$
+```math
 G_{90} = \frac{1/\tau}{\bar\gamma\,\mathrm{thk}} = 6.26\ \text{mT/m}.
-$$
+```
 
 **RF amplitude and slice position (`apply_rf`).**
 The amplitude is set so that the on-resonance flip angle is $\theta$. The phase is modulated at $\omega_k = -\gamma G z_k$ so that the pulse is on resonance at the slice centre $z_k$:
 
-$$
+```math
 \gamma B_{1,\max} = \frac{\theta}{\sum_j a_j\,\Delta t},\qquad
 b_{1}(t_j) = \gamma B_{1,\max}\,a_j\,e^{i(\omega_k t_j + \phi)}.
-$$
+```
 
 Each step rotates about $(\Re b_1, \Im b_1, \gamma G z)$ and then relaxes.
 After the pulse, a rephasing lobe with area $-G T_p/2$ removes the linear phase that builds up across the slice during the pulse.
 
 **Small-tip approximation.** For small flip angles, the slice profile is the Fourier transform of the RF envelope:
 
-$$
+```math
 |M_{xy}(z)| \approx M_0\,\Big|\sum_j \gamma B_{1,j}\,e^{-i\gamma G z t_j}\Big|\,\Delta t.
-$$
+```
 
 | | n = 2 | n = 3 | n = 4 |
 |---|---|---|---|
@@ -241,11 +241,11 @@ The result is cached in `results/g180.json`.
 
 **Slice metrics** (paper Eqs. 1–4), computed over the positions with $|z - z_k| \le \mathrm{thk}/2$:
 
-$$
+```math
 S = \Big|\sum M_x + i\sum M_y\Big|,\qquad
 \varphi = \arctan\frac{M_y}{|M_x|},\qquad
 D = \sqrt{\big\langle(\bar\varphi - \varphi)^2\big\rangle}.
-$$
+```
 
 $S$ is the slice signal. $D$ is the RMS spread of phase across the slice, in degrees.
 
@@ -282,9 +282,9 @@ The default rule above is unchanged.
 - One magnetisation state covers the whole object: ±75 mm, $\Delta z$ = 0.05 mm, $K = 4$ copies throughout. It is created once, so every slice's pulses also act on all the other slices.
 - Slice centres, with slice 1 at $+z$:
 
-$$
+```math
 z_k = \Big(\tfrac{N_S+1}{2} - k\Big)\,\mathrm{thk}\,(1+\text{gap}).
-$$
+```
 
 - Each slice gets one TR<sub>min</sub> slot (one `spin_echo`), followed by an ideal spoiler that sets $M_{xy} = 0$.
 - After all $N_S$ slots, $\mathbf M$ relaxes until TR. With $N_S = 13$, $13 \times 35$ ms = 455 ms = TR.
