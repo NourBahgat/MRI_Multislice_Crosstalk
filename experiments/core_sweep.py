@@ -27,7 +27,7 @@ PROFILES.mkdir(parents=True, exist_ok=True)
 def git_state():
     def git(*a):
         return subprocess.run(["git", *a], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-    return dict(commit=git("rev-parse", "HEAD"), dirty=bool(git("status", "--porcelain")))
+    return dict(commit=git("rev-parse", "HEAD"), dirty=bool(git("status", "--porcelain", "--untracked-files=no")))
 
 
 GIT = git_state()

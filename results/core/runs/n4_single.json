@@ -1,0 +1,53 @@
+{
+ "key": "n4_single",
+ "n": 4,
+ "mode": "single",
+ "NS": 1,
+ "gap": null,
+ "g": 0.725,
+ "g180_key": "n4_tau0.00075_thk0.005_dt5e-06_win-none_reph0.5_frac0.95_g0.3:1.0:0.025_z-0.02:0.02:5e-05_K4",
+ "S0": 69.0619012057963,
+ "D0": 13.878035826371958,
+ "baseline_key": "n4_single",
+ "order": [
+  1
+ ],
+ "per_slice": {
+  "1": {
+   "S": 69.0619012057963,
+   "D": 13.878035826371958,
+   "S_pct": 100.0,
+   "z_centre_m": 0.0
+  }
+ },
+ "params": {
+  "P": {
+   "T1": 0.809,
+   "T2": 0.101,
+   "M0": 1.0,
+   "TE": 0.018,
+   "TR": 0.455,
+   "TRmin": 0.035,
+   "thk": 0.005,
+   "tau": 0.00075,
+   "dt": 5e-06
+  },
+  "K": 4,
+  "n_TR": 1,
+  "spoil": true,
+  "window": "none",
+  "rephase_frac": 0.5,
+  "grid": {
+   "z_min_m": -0.075,
+   "z_max_m": 0.075,
+   "dz_m": 5e-05,
+   "nz": 3001
+  }
+ },
+ "git": {
+  "commit": "c0ef08eb750e618db0bfa6f4b34230a2eb9297e6",
+  "dirty": true
+ },
+ "runtime_s": 3.9,
+ "finished": "2026-12-22 07:23:41"
+}

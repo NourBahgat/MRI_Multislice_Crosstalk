@@ -17,6 +17,7 @@ This README is updated after each stage.
 | 4 | Single-slice spin echo: crushers, 180° gradient choice, $S$ and $D$ | done |
 | 5 | Multislice loop: crosstalk between slices | done (first pass) |
 | 6 | Acquisition order: sequential vs interleaved | done (first pass) |
+| 7–10 | Reproducing the paper's Tables 1–4 (33-run sweep, comparison, checks) | done (first pass) |
 
 ---
 
@@ -26,7 +27,7 @@ This README is updated after each stage.
 python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r requirements.txt     # Windows; use .venv/bin/python elsewhere
 
-# tests (47 tests, about 2 minutes)
+# tests (61 tests, about 2 minutes; test_core needs the sweep results)
 .venv/Scripts/python.exe -m pytest -v -s tests
 
 # experiments: run from the project root, as modules
@@ -36,6 +37,8 @@ python -m venv .venv
 .venv/Scripts/python.exe -m experiments.stage4_g_match
 .venv/Scripts/python.exe -m experiments.stage5_multislice
 .venv/Scripts/python.exe -m experiments.stage6_order          # about 3.5 minutes
+.venv/Scripts/python.exe -m experiments.core_sweep            # 33 runs, about 10 minutes, resumable (--force to redo)
+.venv/Scripts/python.exe -m experiments.core_tables           # reads results only: tables.md and figures/core
 ```
 
 ```
@@ -47,6 +50,9 @@ experiments/        one script per stage, writing to figures/
 tests/              pytest tests for each module
 results/g180.json   cached 180° gradient scales (see Stage 4)
 results/stage6_order.json   per-slice results of Stage 6 with all parameters
+results/paper_tables.json   the paper's Tables 1-4 (absolute values)
+results/core/       core sweep: runs/*.json, profiles/*.npz, tables.md
+src/results_io.py   loading the sweep results and the paper's tables
 ```
 
 ## Parameters and conventions
@@ -417,13 +423,97 @@ $M_z$ before slices 6 and 7 for interleaved order. All odd slices are already ac
 
 **Left:** interleaved echo profiles. The odd slices have the single-slice shape, and the even slices are cut down on both edges. **Right:** slice 6 for both orders. Sequential loses only the $+z$ edge, interleaved loses both.
 
+## Stages 7–10: Reproducing the paper's Tables 1–4
+
+`experiments/core_sweep.py`, `experiments/core_tables.py`, `src/results_io.py`, `tests/test_core.py`, `tests/test_metrics.py`
+
+**Preparation (core behaviour unchanged).**
+- The $g_{180}$ cache in `results/g180.json` is now keyed by the *pulse* settings only: $n$, $\tau$, thk, $\Delta t$, grid, $K$, window, rephase fraction, and the scan rule. Changing tissue parameters ($T_1$, $T_2$, $M_0$) no longer invalidates it.
+- `sinc_pulse` takes a `window` argument. Only `'none'` is implemented so far.
+- The paper's absolute values (Tables 1–4, $S_0$, $D_0$) are stored in `results/paper_tables.json`, and every normalised value is computed from them in code.
+- One paper cell is excluded: n = 4, sequential, $N_S$ = 5. It is identical to the interleaved cell in both Tables 1 and 2, which is likely a copy error.
+
+**Sweep.** There are 33 runs: three single-slice baselines, then n ∈ {2, 3, 4} × $N_S$ ∈ {3, 5, 7, 13} × both orders at a 20 % gap, plus n × order at $N_S$ = 13 with a 100 % gap. All runs are first pass, spoiler on, $K$ = 4, $g = g_\text{opt}$.
+- Each run is saved to `results/core/runs/<key>.json` with its per-slice $S$ and $D$, its own baseline $S_0$ and $D_0$, all parameters, the git commit and the runtime.
+- Echo profiles of the $N_S$ = 13 runs are saved to `results/core/profiles/`.
+- The sweep can be resumed: finished runs are skipped. It takes 572 s in total.
+- `core_tables.py` only reads these results. It writes [results/core/tables.md](results/core/tables.md), which has the full side-by-side tables.
+
+**Two-level check (guide §8.2).** On the first pass, the slices fall into a clean class and a damaged class. With $N_c$ clean slices at value $c$ and $N_d$ damaged slices at value $d$, the sample SD follows from the class means alone:
+
+```math
+\mathrm{SD} = |c-d|\,\sqrt{\frac{N_c N_d}{N_S(N_S-1)}}.
+```
+
+- **Our data:** this predicts the actual SD to within 0.1 %.
+- **The paper's Table 1:** taking the clean class as $S_0$ and the damaged class as implied by the mean, it predicts the reported SD to within 0–5 % for n = 2 and 3, and 6–9 % for n = 4. The excluded cell is off by −56 %, which supports the copy-error explanation.
+
+**Improvement (guide §9.6).** The improvement of one pulse over another, in percentage points, is
+
+```math
+\Delta = 100\,\left(\frac{S}{S_0}\Big|_\text{best} - \frac{S}{S_0}\Big|_\text{other}\right).
+```
+
+For dispersion, lower is better, so the improvement uses $D/D_0$ of the other pulse minus $D/D_0$ of the best.
+Applied to the paper's own numbers, the formula gives the reported 5.83 for signal vs ±2π. It gives 1.16 vs the reported 1.04 for signal vs ±4π, and 22.50 / 19.32 vs the reported 22.86 / 20.00 for dispersion.
+
+**Signal, $N_S$ = 13, gap 20 %** (mean % of $S_0$ / CV %). The full tables for every $N_S$ are in `results/core/tables.md`.
+
+| pulse | order | mean ours | mean paper | CV ours | CV paper | $S_0/S_0(\pm3\pi)$ ours | paper |
+|---|---|---|---|---|---|---|---|
+| ±2π | interleaved | 88.50 | 92.73 | 14.28 | 8.40 | 1.0023 | 0.9887 |
+| ±2π | sequential | 84.46 | 90.26 | 5.59 | 3.09 | | |
+| ±3π | interleaved | 96.69 | 96.91 | 3.72 | 3.53 | 1.0000 | 1.0000 |
+| ±3π | sequential | 95.82 | 96.10 | 1.29 | 1.24 | | |
+| ±4π | interleaved | 95.27 | 95.93 | 5.58 | 4.47 | 0.9592 | 0.9589 |
+| ±4π | sequential | 94.02 | 94.94 | 1.97 | 1.47 | | |
+
+**How close we get:**
+- **±3π** matches the paper in every cell: within 0.3 percentage points for the mean and 0.25 for the CV.
+- **±4π** loses about 1 percentage point more than the paper and has a somewhat larger CV.
+- **±2π** loses 4–6 percentage points more than the paper, even at a 100 % gap (97.2–97.8 % vs 99.4–99.5 %). Our ±2π 180° pulse uses a small $g$ (0.45), which makes it wide, and it reaches deep into the neighbouring slices.
+
+**Phase dispersion does not match.** Our single-slice $D_0$ is 10.9–16.4°, while the paper's is 1.8–2.5°. Our $D$ also barely changes with crosstalk ($D/D_0 \approx 0.95$–1.0), while the paper's rises to $D/D_0 \approx 1.5$–2.5.
+Our $D$ is dominated by the residual phase that the excitation leaves inside the slice (19–26°, Stage 3), so crosstalk adds little on top. The paper either defines or computes $D$ differently, or uses a rephasing that leaves much less phase. This is the main open discrepancy, so the dispersion improvements do not reproduce: we get −5.4 and −0.2 against the paper's +22.9 and +20.0.
+
+**Checks of the paper's qualitative claims** (4 of 7 pass):
+
+| claim | result |
+|---|---|
+| interleaved mean > sequential mean, every n and $N_S$ | PASS (by 0.07 to 4.04 percentage points) |
+| interleaved SD > sequential SD, every n and $N_S$ | PASS (ratio 1.8–2.9) |
+| ±3π keeps the highest mean | PASS (all $N_S$, both orders) |
+| sequential damage on the $+z$ side only, ±3π and ±4π | PASS ($+z$ loss about 20× the $-z$ loss) |
+| gap 100 %: every slice within 1 % of $S_0$ | FAIL for ±2π only (minimum 94.9 %); ±3π and ±4π are ≥ 99.6 % |
+| first pass: odd slices = $S_0$ and sequential slices 2..$N_S$ equal, within 0.5 % | FAIL for ±2π only (spread 0.53 %); ±3π and ±4π are ≤ 0.28 % |
+| dispersion rises with $N_S$ | FAIL: our $D$ is flat (see above) |
+
+![Signal vs NS](figures/core/fig_signal_vs_NS.png)
+
+Lines are ours and open markers are the paper. ±3π (orange) sits on the paper's values. ±2π (blue) is well below them.
+
+![Dispersion vs NS](figures/core/fig_dispersion_vs_NS.png)
+
+![Gap 20 vs 100](figures/core/fig_gap.png)
+
+![Per-slice signal](figures/core/fig_per_slice.png)
+
+![Profiles ±2π](figures/core/fig_profiles_n2.png)
+![Profiles ±3π](figures/core/fig_profiles_n3.png)
+![Profiles ±4π](figures/core/fig_profiles_n4.png)
+
+Each profile figure shows, from left to right: the single-slice profile, the interleaved overlay, the sequential overlay, and a zoom on slice 6.
+For ±2π, the sequential slices lose signal on *both* edges, not only $+z$. Its wide 180° pulse reaches past the nearest neighbour.
+
 ---
 
 ## Test summary
 
-`pytest -v -s tests`: **47 passed**.
+`pytest -v -s tests`: **61 passed**.
 - `test_bloch.py`: 7 tests
 - `test_pulses.py`: 14 tests
 - `test_sequence.py`: 18 tests
 - `test_multislice.py`: 5 tests
 - `test_order.py`: 3 tests
+- `test_metrics.py`: 2 tests
+- `test_core.py`: 12 tests
