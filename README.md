@@ -16,6 +16,7 @@ This README is updated after each stage.
 | 3 | Sinc RF pulses, slice selection, slice profiles | done |
 | 4 | Single-slice spin echo: crushers, 180° gradient choice, $S$ and $D$ | done |
 | 5 | Multislice loop: crosstalk between slices | done (first pass) |
+| 6 | Acquisition order: sequential vs interleaved | done (first pass) |
 
 ---
 
@@ -25,7 +26,7 @@ This README is updated after each stage.
 python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r requirements.txt     # Windows; use .venv/bin/python elsewhere
 
-# tests (44 tests, about 2 minutes)
+# tests (47 tests, about 2 minutes)
 .venv/Scripts/python.exe -m pytest -v -s tests
 
 # experiments: run from the project root, as modules
@@ -34,16 +35,18 @@ python -m venv .venv
 .venv/Scripts/python.exe -m experiments.stage4_single_slice      # add --rescan to recompute g_opt
 .venv/Scripts/python.exe -m experiments.stage4_g_match
 .venv/Scripts/python.exe -m experiments.stage5_multislice
+.venv/Scripts/python.exe -m experiments.stage6_order          # about 3.5 minutes
 ```
 
 ```
 src/bloch.py        Bloch operators: rotate, relax, grad_lobe, hard_pulse, apply_rf; default parameters P
 src/pulses.py       sinc_pulse, slice-select gradient g90, small-tip profile
 src/sequence.py     spin_echo, crushers, g180 optimisation and cache, multislice loop
-src/metrics.py      FWHM, slice signal S and phase dispersion D
+src/metrics.py      FWHM, slice signal S and phase dispersion D, run summary (mean, SD, CV)
 experiments/        one script per stage, writing to figures/
 tests/              pytest tests for each module
 results/g180.json   cached 180° gradient scales (see Stage 4)
+results/stage6_order.json   per-slice results of Stage 6 with all parameters
 ```
 
 ## Parameters and conventions
@@ -334,10 +337,93 @@ It is left in the model for now.
 
 ---
 
+## Stage 6: Acquisition order
+
+`summarise` in `src/metrics.py`, `experiments/stage6_order.py`, `tests/test_order.py`
+
+All results are for the first TR, with the spoiler on, $K = 4$, and $g$ taken from `results/g180.json`.
+
+**Orders.**
+- **Sequential** (1, 2, …, $N_S$): each slice comes one TR<sub>min</sub> after its $+z$ neighbour. It is damaged on one edge only, and only 35 ms has passed for that edge to recover.
+- **Interleaved** (1, 3, 5, …, then 2, 4, …): the odd slices go first, while their neighbours are still untouched, so they are clean. Each even slice then has *both* neighbours already excited, so it is damaged on both edges. Those neighbours were excited several slots earlier, which gives them more time to recover.
+
+**Summary measures** for a run with per-slice signals $S_k$:
+
+```math
+\text{mean} = \frac{\overline{S}}{S_0}\cdot 100\,\%,\qquad
+\mathrm{SD} = \sqrt{\frac{1}{N_S-1}\sum_k (S_k-\overline S)^2},\qquad
+\mathrm{CV} = \frac{\mathrm{SD}}{\overline S}\cdot 100\,\%.
+```
+
+The CV measures how uneven the signal is from slice to slice.
+
+**Paper's damaged-class value.** The paper gives only the mean. Assuming the clean class is at 100 %, the mean implies a value for the damaged class:
+
+```math
+\text{damaged} = \frac{N_S\cdot\text{mean} - 100\,N_\text{clean}}{N_S - N_\text{clean}}.
+```
+
+Here $N_\text{clean} = 1$ for sequential (slice 1) and $\lceil N_S/2\rceil$ for interleaved (the odd slices).
+
+**Tests** (n = 3, gap 20 %, $N_S$ = 5):
+
+| Test | Result |
+|---|---|
+| Interleaved classes | odd 99.99 / 99.92 / 99.90 %; even 91.74 / 91.68 % |
+| Where the loss is: sequential slice 3 | loss in the $+z$ half is 3.12, in the $-z$ half 0.16, so one edge only |
+| Where the loss is: interleaved slice 2 | $+z$ half 2.96, $-z$ half 3.08, ratio 0.96, so both edges |
+| Interleaved vs sequential | mean 96.65 % > 96.42 %, and SD 3.24 > 1.44 |
+
+The odd slices are not quite 100 %. Each odd slice excited earlier, 12 mm away, costs about 0.03–0.05 % through the far sidelobes of the sinc pulses, so the test allows 0.2 %.
+
+**A. n = 3**, $g$ = 0.675, gap 20 %. Clean / damaged means slice 1 / slices 2..$N_S$ for sequential, and odd / even for interleaved.
+
+| $N_S$ | order | mean % | SD | CV % | clean % | damaged % | paper mean | paper damaged (implied) |
+|---|---|---|---|---|---|---|---|---|
+| 3 | sequential | 97.04 | 1.85 | 2.64 | 100.00 | 95.56 | 97.23 | 95.84 |
+| 3 | interleaved | 97.11 | 3.55 | 5.08 | 99.96 | 91.41 | 97.24 | 91.72 |
+| 5 | sequential | 96.42 | 1.44 | 2.07 | 99.99 | 95.52 | | |
+| 5 | interleaved | 96.65 | 3.24 | 4.66 | 99.94 | 91.71 | | |
+| 7 | sequential | 96.15 | 1.22 | 1.76 | 99.99 | 95.50 | | |
+| 7 | interleaved | 96.54 | 3.04 | 4.37 | 99.92 | 92.03 | | |
+| 13 | sequential | 95.82 | 0.89 | 1.29 | 99.94 | 95.48 | 96.10 | 95.77 |
+| 13 | interleaved | 96.69 | 2.59 | 3.72 | 99.89 | 92.95 | 96.91 | 93.30 |
+
+For n = 3 the simulation is within 0.2–0.3 percentage points of every paper value, and it reproduces the paper's central claim: interleaving gives a higher mean but a larger slice-to-slice spread.
+The interleaved damaged class improves with $N_S$, from 91.4 % to 93.0 %. With more slices, an even slice's neighbours were excited longer ago and have recovered more.
+All per-slice values and parameters are saved in `results/stage6_order.json`.
+
+**B. n = 2, $N_S$ = 13.** n = 2 is much further from the paper:
+
+| $g$ | order | mean % | CV % | paper mean | paper CV |
+|---|---|---|---|---|---|
+| 0.450 ($g_\text{opt}$) | sequential | 84.46 | 5.59 | 90.26 | 3.09 |
+| 0.450 ($g_\text{opt}$) | interleaved | 88.50 | 14.28 | 92.73 | 8.40 |
+| 0.485 (paper match) | sequential | 87.48 | 4.37 | 90.26 | 3.09 |
+| 0.485 (paper match) | interleaved | 90.50 | 11.53 | 92.73 | 8.40 |
+
+Both $g$ values lose more signal than the paper reports and have a larger CV. The ordering, interleaved above sequential in both mean and CV, matches the paper.
+The n = 2 180° pulse needs a small $g$, which makes it wide: it reaches deep into the neighbouring slices (Stage 4 figure, bottom left). So n = 2 is very sensitive to $g$ and to the exact refocusing profile. This gap to the paper is not explained yet.
+
+![Stage 6 per-slice signal](figures/stage6_per_slice.png)
+
+Sequential: slice 1 is clean and every other slice is at about 95.5 %. Interleaved: odd slices are clean and even slices are at about 93 %.
+
+![Stage 6 Mz interleaved](figures/stage6_mz_interleaved.png)
+
+$M_z$ before slices 6 and 7 for interleaved order. All odd slices are already acquired, and slices 2 and 4 too. Slice 6 starts with dents on both edges, from slices 5 and 7.
+
+![Stage 6 profiles](figures/stage6_profiles.png)
+
+**Left:** interleaved echo profiles. The odd slices have the single-slice shape, and the even slices are cut down on both edges. **Right:** slice 6 for both orders. Sequential loses only the $+z$ edge, interleaved loses both.
+
+---
+
 ## Test summary
 
-`pytest -v -s tests`: **44 passed**.
+`pytest -v -s tests`: **47 passed**.
 - `test_bloch.py`: 7 tests
 - `test_pulses.py`: 14 tests
 - `test_sequence.py`: 18 tests
 - `test_multislice.py`: 5 tests
+- `test_order.py`: 3 tests

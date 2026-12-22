@@ -30,3 +30,22 @@ def slice_metrics(Me, z, zk, thk):
     phi = np.degrees(np.arctan(My / np.abs(Mx)))
     D = np.sqrt(np.mean((phi.mean() - phi) ** 2))
     return S, D
+
+
+def summarise(per_slice, S0):
+    """Summary of one multislice run. per_slice = {k: (S, D)}; S0 = single-slice signal.
+    mean_pct: mean S as % of S0. sd: sample SD (ddof=1) of S. cv_pct: SD/mean (%), the
+    slice-to-slice non-uniformity. odd_pct, even_pct: class means as % of S0
+    (interleaved: odd slices go first and are clean, even slices are damaged).
+    rest_pct: mean of slices 2..NS as % of S0 (sequential: slice 1 is clean)."""
+    ks = sorted(per_slice)
+    S = np.array([per_slice[k][0] for k in ks])
+    sd = S.std(ddof=1) if S.size > 1 else 0.0
+
+    def pct(sel):
+        v = [per_slice[k][0] for k in ks if sel(k)]
+        return 100 * np.mean(v) / S0 if v else np.nan
+
+    return dict(mean_pct=100 * S.mean() / S0, sd=sd, sd_pct=100 * sd / S0,
+                cv_pct=100 * sd / S.mean(), odd_pct=pct(lambda k: k % 2 == 1),
+                even_pct=pct(lambda k: k % 2 == 0), rest_pct=pct(lambda k: k >= 2))
