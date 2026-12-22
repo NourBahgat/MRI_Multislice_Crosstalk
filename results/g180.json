@@ -225,15 +225,15 @@
     }
   },
   "n2_paper_match": {
-    "g": 0.475,
-    "ratio": 0.992942,
+    "g": 0.485,
+    "ratio": 0.988875,
     "target": 0.988666,
-    "echo_fwhm_mm": 4.734867,
-    "rule": "g in the scan whose S0(n=2, g)/S0(n=3, g=0.675) is closest to 771.08/779.92 (paper)",
-    "g_min": 0.45,
-    "g_max": 1.0,
-    "g_step": 0.025,
-    "scan": {
+    "echo_fwhm_mm": 4.713597,
+    "rule": "g whose S0(n=2, g)/S0(n=3, g=0.675) is closest to 771.08/779.92 (paper), from a fine scan between the coarse points that bracket the target",
+    "scan_coarse": {
+      "g_min": 0.45,
+      "g_max": 1.0,
+      "g_step": 0.025,
       "g": [
         0.45,
         0.475,
@@ -308,6 +308,35 @@
         0.680169,
         0.664175,
         0.648911
+      ]
+    },
+    "scan_fine": {
+      "g_min": 0.475,
+      "g_max": 0.5,
+      "g_step": 0.005,
+      "g": [
+        0.475,
+        0.48,
+        0.485,
+        0.49,
+        0.495,
+        0.5
+      ],
+      "echo_fwhm_mm": [
+        4.734867,
+        4.72435,
+        4.713597,
+        4.702603,
+        4.691318,
+        4.679795
+      ],
+      "ratio": [
+        0.992942,
+        0.990931,
+        0.988875,
+        0.986775,
+        0.98463,
+        0.982441
       ]
     }
   }

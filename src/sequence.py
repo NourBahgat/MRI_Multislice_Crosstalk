@@ -5,11 +5,12 @@ from pathlib import Path
 import numpy as np
 
 from src.bloch import apply_rf, grad_lobe, relax, rotate
-from src.metrics import fwhm
+from src.metrics import fwhm, slice_metrics
 from src.pulses import sinc_pulse, g90
 
 K = 4                                   # crusher sub-isochromats per position
 Z_GRID = np.arange(-400, 401) * 0.05e-3  # default positions: +-20 mm, dz = 0.05 mm
+Z_MULTI = np.arange(-1500, 1501) * 0.05e-3  # multislice grid: +-75 mm, dz = 0.05 mm
 G_MIN, G_MAX, G_STEP = 0.30, 1.00, 0.025  # 180 gradient scale scan for optimise_g180
 FRAC = 0.95                             # echo FWHM must stay >= FRAC * f90
 G180_PATH = Path(__file__).resolve().parent.parent / "results" / "g180.json"
@@ -125,3 +126,58 @@ def load_g_opt(n, P, path=G180_PATH):
         raise ValueError(f"{path} was made with different settings: rescan with "
                          "python -m experiments.stage4_single_slice --rescan")
     return d["g_opt"][str(n)]
+
+
+# ---------------------------------------------------------------- multislice
+def slice_centres(NS, gap, thk):
+    """Slice centres (m), slice 1 at +z. Centre spacing = thk*(1 + gap); gap is the
+    fraction of thk left empty between neighbouring slices."""
+    return {k: ((NS + 1) / 2 - k) * thk * (1 + gap) for k in range(1, NS + 1)}
+
+
+def order(NS, mode):
+    """Acquisition order: 'sequential' = 1..NS; 'interleaved' = odd slices, then even."""
+    if mode == "sequential":
+        return list(range(1, NS + 1))
+    if mode == "interleaved":
+        return list(range(1, NS + 1, 2)) + list(range(2, NS + 1, 2))
+    raise ValueError(mode)
+
+
+def run_multislice(NS, gap, n, mode, g, P, K=K, spoil=True, n_TR=1,
+                   reset_each_slice=False, snapshot_before=False, z=Z_MULTI):
+    """Multislice spin echo: one magnetisation state M for the whole object, so every
+    slice's 90 and 180 also act on the neighbouring slices (their sidelobes and the
+    180's wide refocusing band). That partially saturates or inverts the neighbours'
+    Mz, which then has only TRmin per slot to recover: this is the crosstalk.
+    Slot = one spin_echo of duration TRmin. After all NS slots, M relaxes until TR.
+    spoil: zero the leftover transverse M after each slot (ideal spoiler).
+    reset_each_slice: put M back to equilibrium after each slot (test switch: no crosstalk).
+    Returns dict: per_tr = [{k: (S, D)} for each TR]; for the last TR: mz_before
+    {k: voxel-averaged Mz before slice k} (if snapshot_before) and profiles
+    {k: echo |Mxy(z)|}; z; centres; M = the final state."""
+    zt = tile_grid(z, K)
+    centres = slice_centres(NS, gap, P['thk'])
+    t_rest = P['TR'] - NS * P['TRmin']
+    assert t_rest >= -1e-12, "NS * TRmin exceeds TR"
+    M = equilibrium(zt.size, P)
+    per_tr, mz_before, profiles = [], {}, {}
+    for tr in range(n_TR):
+        last = tr == n_TR - 1
+        res = {}
+        for k in order(NS, mode):
+            if snapshot_before and last:
+                mz_before[k] = voxel_avg(M, K)[2].copy()
+            M_echo, M = spin_echo(M, zt, n, centres[k], g, P, K)
+            Me = voxel_avg(M_echo, K)
+            res[k] = slice_metrics(Me, z, centres[k], P['thk'])
+            if last:
+                profiles[k] = np.hypot(Me[0], Me[1])
+            if spoil:
+                M[0:2] = 0.0
+            if reset_each_slice:
+                M = equilibrium(zt.size, P)
+        per_tr.append(res)
+        M = relax(M, max(t_rest, 0.0), P)
+    return dict(per_tr=per_tr, mz_before=mz_before, profiles=profiles, z=z,
+                centres=centres, M=M)
