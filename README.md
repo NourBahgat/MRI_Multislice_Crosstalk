@@ -1,0 +1,343 @@
+# Multislice Crosstalk in Spin-Echo MRI: a Bloch Simulation
+
+This project models **slice crosstalk** in multislice spin-echo imaging by solving the Bloch equations numerically.
+In a multislice scan, slices are acquired one after another within the same TR.
+The RF pulses used for one slice are not perfectly selective, so they partly saturate or invert the magnetisation of the neighbouring slices.
+Those neighbours then have less longitudinal magnetisation when their own turn comes, so their signal drops.
+The simulation reproduces this effect and quantifies it with two measures from the reference paper: the slice signal $S$ and the phase dispersion $D$.
+
+The model is built in stages, and each stage is checked by tests before the next one starts.
+This README is updated after each stage.
+
+| Stage | Content | Status |
+|---|---|---|
+| 1 | Hard-pulse spin echo, no gradients | done |
+| 2 | Bloch operators (`src/bloch.py`) and their tests | done |
+| 3 | Sinc RF pulses, slice selection, slice profiles | done |
+| 4 | Single-slice spin echo: crushers, 180° gradient choice, $S$ and $D$ | done |
+| 5 | Multislice loop: crosstalk between slices | done (first pass) |
+
+---
+
+## How to run
+
+```bash
+python -m venv .venv
+.venv/Scripts/python.exe -m pip install -r requirements.txt     # Windows; use .venv/bin/python elsewhere
+
+# tests (44 tests, about 2 minutes)
+.venv/Scripts/python.exe -m pytest -v -s tests
+
+# experiments: run from the project root, as modules
+.venv/Scripts/python.exe -m experiments.stage1_spin_echo
+.venv/Scripts/python.exe -m experiments.stage3_profiles
+.venv/Scripts/python.exe -m experiments.stage4_single_slice      # add --rescan to recompute g_opt
+.venv/Scripts/python.exe -m experiments.stage4_g_match
+.venv/Scripts/python.exe -m experiments.stage5_multislice
+```
+
+```
+src/bloch.py        Bloch operators: rotate, relax, grad_lobe, hard_pulse, apply_rf; default parameters P
+src/pulses.py       sinc_pulse, slice-select gradient g90, small-tip profile
+src/sequence.py     spin_echo, crushers, g180 optimisation and cache, multislice loop
+src/metrics.py      FWHM, slice signal S and phase dispersion D
+experiments/        one script per stage, writing to figures/
+tests/              pytest tests for each module
+results/g180.json   cached 180° gradient scales (see Stage 4)
+```
+
+## Parameters and conventions
+
+All quantities are in SI units (s, T, m, rad). The default parameters are the paper's values:
+
+| Symbol | Value | Meaning |
+|---|---|---|
+| $T_1$, $T_2$ | 0.809 s, 0.101 s | relaxation times |
+| $M_0$ | 1 | equilibrium magnetisation |
+| TE | 18 ms | echo time |
+| TR, TR<sub>min</sub> | 455 ms, 35 ms | repetition time; time slot for one slice |
+| thk | 5 mm | slice thickness |
+| $\tau$ | 0.75 ms | sinc lobe width (zero-crossing spacing) |
+| $\Delta t$ | 5 µs | simulation time step |
+| $\gamma$ | $2\pi \cdot 42.577\times10^6$ rad/s/T | proton gyromagnetic ratio |
+
+**Bloch equation.** Written in the rotating frame, with $\mathbf b = \gamma \mathbf B$ in rad/s:
+
+$$
+\frac{d\mathbf M}{dt} = \mathbf M \times \mathbf b
+- \begin{pmatrix} M_x/T_2 \\ M_y/T_2 \\ (M_z - M_0)/T_1 \end{pmatrix}.
+$$
+
+**Sign convention.** With $\gamma > 0$, spins precess clockwise (left-handed) about the field.
+Over a step $\Delta t$ in which $\mathbf b$ is constant, the field term is an exact rotation by $\theta = |\mathbf b|\Delta t$ about $\mathbf n = \mathbf b/|\mathbf b|$:
+
+$$
+\mathbf M' = \mathbf M\cos\theta - (\mathbf n\times\mathbf M)\sin\theta + \mathbf n(\mathbf n\cdot\mathbf M)(1-\cos\theta).
+$$
+
+This is Rodrigues' formula with the sign of the $\sin$ term flipped.
+One consequence: a 90° pulse about $+y$ takes $+z$ to $-x$.
+
+**Relaxation.** Relaxation over a time $t$ is applied exactly:
+
+$$
+M_{x,y} \leftarrow M_{x,y}\,e^{-t/T_2},\qquad
+M_z \leftarrow M_z\,e^{-t/T_1} + M_0\,(1-e^{-t/T_1}).
+$$
+
+**Time stepping.** Each time step applies the rotation and then the relaxation.
+This is a first-order operator splitting, so its error is proportional to $\Delta t$ (verified in Stage 2).
+
+---
+
+## Stage 1: Ideal spin echo
+
+`experiments/stage1_spin_echo.py`
+
+**Setup.**
+- 201 isochromats with frequency offsets $\Delta f$ spread evenly over $-50 \ldots +50$ Hz. They stand in for field inhomogeneity.
+- An instantaneous 90° pulse about $y$ at $t=0$, and an instantaneous 180° pulse about $x$ at TE/2 = 9 ms.
+- Free precession between the pulses, with exact relaxation.
+
+**Signal.** The recorded signal is the normalised vector sum of the transverse magnetisation:
+
+$$
+S(t) = \frac{1}{N}\Big|\sum_j (M_{x,j} + iM_{y,j})\Big|.
+$$
+
+**Analytic solution.** The 180° pulse reverses the phase each isochromat has gained, so the phases unwind and all isochromats realign at TE.
+For $N$ evenly spaced offsets (spacing $\delta f$), the sum of phasors is a Dirichlet kernel:
+
+$$
+S(t) = \left|\frac{\sin(N\pi\,\delta f\,\tau)}{N\sin(\pi\,\delta f\,\tau)}\right| e^{-t/T_2},
+\qquad
+\tau = \begin{cases} t, & t < \mathrm{TE}/2 \\ |t-\mathrm{TE}|, & t > \mathrm{TE}/2 \end{cases}
+$$
+
+Here $\tau$ is the effective dephasing time.
+
+**Results.**
+- The simulation matches this formula to $2\times10^{-15}$.
+- The echo height is $e^{-\mathrm{TE}/T_2} = 0.8368$.
+- The phase coherence $C = |\sum M_{xy}| / \sum |M_{xy}|$ equals exactly 1 at $t = $ TE.
+- The maximum of $|S|$ comes 0.30 ms *before* TE. Near TE the kernel is flat, but $e^{-t/T_2}$ still has a slope, so their product peaks slightly early:
+
+$$
+\Delta t_{\max} \approx -\frac{3}{T_2(\pi B)^2} = -0.298\ \text{ms},\qquad B = N\delta f.
+$$
+
+![Stage 1 signal](figures/stage1_signal.png)
+
+The phase fan below shows 7 isochromats. They dephase, the 180° pulse mirrors them about the $x$ axis, and they refocus on $-x$ at TE.
+
+![Stage 1 fan](figures/stage1_fan.png)
+
+---
+
+## Stage 2: Bloch operators
+
+`src/bloch.py`, `tests/test_bloch.py`
+
+The operators are:
+- `rotate(M, bx, by, bz, dt)`: the exact rotation above. It handles a separate field for each isochromat, and a field of 0 safely.
+- `relax(M, t, P)`: the exact relaxation above.
+- `grad_lobe(M, z, area)`: a gradient lobe. A spin at position $z$ gains phase $\varphi = -\gamma \cdot \text{area} \cdot z$, and $M_z$ is unchanged.
+- `hard_pulse(M, axis, angle)`: an instantaneous pulse.
+
+**Independent check.** The rotate-then-relax steps are compared with the exact solution of the full Bloch equation.
+That solution is the matrix exponential of the augmented $4\times4$ system:
+
+$$
+\frac{d}{dt}\begin{pmatrix}\mathbf M\\1\end{pmatrix}
+=\begin{pmatrix}A & \mathbf c\\ 0 & 0\end{pmatrix}\begin{pmatrix}\mathbf M\\1\end{pmatrix},\quad
+A=\begin{pmatrix}-1/T_2 & b_z & -b_y\\ -b_z & -1/T_2 & b_x\\ b_y & -b_x & -1/T_1\end{pmatrix},\quad
+\mathbf c=\begin{pmatrix}0\\0\\M_0/T_1\end{pmatrix}.
+$$
+
+| Test | Result |
+|---|---|
+| $\lvert\mathbf M\rvert$ conserved over 10 000 random rotations | error < $10^{-12}$ |
+| Rotation alone vs `expm` | error < $10^{-12}$ |
+| Rotation + relaxation vs `expm`, $\Delta t$ = 20, 10, 5 µs | error 9.3e-4, 4.7e-4, 2.3e-4; each ratio is 2.00 (first order) |
+| 1000 × relax(1 ms) vs relax(1 s) | error < $10^{-12}$ |
+| Gradient lobe phase over ±75 mm | error < $10^{-10}$ rad |
+| Rectangular 90° pulse of 1 ms: $B_1 = \frac{\pi/2}{\gamma T_p}$ | 5.872 µT |
+
+---
+
+## Stage 3: Sinc pulses and slice selection
+
+`src/pulses.py`, `experiments/stage3_profiles.py`, `tests/test_pulses.py`
+
+**Pulse shape.** The RF envelope is a truncated sinc with $n$ zero crossings on each side of its centre. Its duration is $T_p = 2n\tau$:
+
+$$
+a(t) = \mathrm{sinc}(t/\tau) = \frac{\sin(\pi t/\tau)}{\pi t/\tau},\qquad |t| \le n\tau.
+$$
+
+**Slice-select gradient.** The Fourier transform of $a(t)$ is close to a rectangle of width $1/\tau$ Hz.
+Under a gradient $G$, frequency maps to position as $f = \bar\gamma G z$, where $\bar\gamma = \gamma/2\pi$.
+A slice of thickness thk therefore needs:
+
+$$
+G_{90} = \frac{1/\tau}{\bar\gamma\,\mathrm{thk}} = 6.26\ \text{mT/m}.
+$$
+
+**RF amplitude and slice position (`apply_rf`).**
+The amplitude is set so that the on-resonance flip angle is $\theta$. The phase is modulated at $\omega_k = -\gamma G z_k$ so that the pulse is on resonance at the slice centre $z_k$:
+
+$$
+\gamma B_{1,\max} = \frac{\theta}{\sum_j a_j\,\Delta t},\qquad
+b_{1}(t_j) = \gamma B_{1,\max}\,a_j\,e^{i(\omega_k t_j + \phi)}.
+$$
+
+Each step rotates about $(\Re b_1, \Im b_1, \gamma G z)$ and then relaxes.
+After the pulse, a rephasing lobe with area $-G T_p/2$ removes the linear phase that builds up across the slice during the pulse.
+
+**Small-tip approximation.** For small flip angles, the slice profile is the Fourier transform of the RF envelope:
+
+$$
+|M_{xy}(z)| \approx M_0\,\Big|\sum_j \gamma B_{1,j}\,e^{-i\gamma G z t_j}\Big|\,\Delta t.
+$$
+
+| | n = 2 | n = 3 | n = 4 |
+|---|---|---|---|
+| $T_p$ | 3.0 ms | 4.5 ms | 6.0 ms |
+| Peak $B_1$ for 90° (expected 8.67 / 7.34 / 8.24 µT) | 8.672 µT | 7.343 µT | 8.242 µT |
+| 10° profile vs small-tip formula (no relaxation) | 0.82 % | 0.60 % | 0.77 % |
+| FWHM of the 90° profile | 5.020 mm | 4.950 mm | 4.924 mm |
+| Residual phase inside the slice after rephasing | 25° | 19° | 23–26° |
+| Centroid of a slice placed at $z_k$ = +20 mm | 19.9997 mm | 19.9997 mm | 19.9998 mm |
+
+**Notes.**
+- Peak $B_1$ follows from $\int a\,dt = \tau\,\tfrac{2}{\pi}\,\mathrm{Si}(n\pi)$.
+- The small-tip formula has no $T_2$ term. With relaxation on, $T_2$ decay during the pulse adds a further 1.5–3 % difference.
+- Rephasing with exactly half the gradient area is only exact in the small-tip limit, so some phase remains at 90°.
+
+![Stage 3 profiles](figures/stage3_profiles.png)
+
+The figure compares the profiles with the small-tip prediction. At 90° the profiles have flatter tops, because $|M_{xy}|$ saturates near 90°, and they have larger sidelobes just outside the slice edges.
+
+---
+
+## Stage 4: Single-slice spin echo
+
+`src/sequence.py`, `src/metrics.py`, `experiments/stage4_single_slice.py`, `experiments/stage4_g_match.py`, `tests/test_sequence.py`
+
+**Timeline.** Times are measured from the centre of the 90° pulse:
+
+```
+90°_y (G90, centred at 0) → rephase lobe → relax → crusher → 180°_x (g·G90, centred at TE/2) → crusher → relax → echo at TE → relax until TRmin
+```
+
+**Crushers.** Equal gradient lobes on both sides of the 180° pulse dephase each voxel over a full cycle.
+The model represents this with $K = 4$ copies of every position. At each crusher, copy $j$ is rotated by $2\pi j/K$, and the signal is averaged over the copies.
+- The spin-echo pathway survives. The 180° pulse conjugates the first crusher phase and the second crusher adds it back, so the net phase is 0.
+- The FID created by the 180° pulse itself sees only the second crusher, so it averages to zero over the copies.
+
+**Choosing the 180° gradient.** At $g = 1$ the 180° pulse refocuses a narrower band than the 90° pulse excited, so the echo slice is too thin.
+The scale $g$ is scanned from 0.30 to 1.00 and the largest $g$ is kept whose echo FWHM is still at least 95 % of the excitation FWHM $f_{90}$.
+The result is cached in `results/g180.json`.
+
+**Slice metrics** (paper Eqs. 1–4), computed over the positions with $|z - z_k| \le \mathrm{thk}/2$:
+
+$$
+S = \Big|\sum M_x + i\sum M_y\Big|,\qquad
+\varphi = \arctan\frac{M_y}{|M_x|},\qquad
+D = \sqrt{\big\langle(\bar\varphi - \varphi)^2\big\rangle}.
+$$
+
+$S$ is the slice signal. $D$ is the RMS spread of phase across the slice, in degrees.
+
+| n | $g_\text{opt}$ | $f_{90}$ | echo FWHM, g = 1 | echo FWHM, $g_\text{opt}$ | $S_0$ | $D_0$ (K=4) | $D_0$ (K=1, no crushers) | $S_0/S_0(n{=}3)$ | paper |
+|---|---|---|---|---|---|---|---|---|---|
+| 2 | 0.450 | 5.020 mm | 2.909 mm | 4.784 mm | 72.165 | 16.39° | 24.66° | 1.0023 | 0.9887 |
+| 3 | 0.675 | 4.950 mm | 3.707 mm | 4.747 mm | 71.997 | 10.91° | 16.12° | 1.0000 | 1.0000 |
+| 4 | 0.725 | 4.924 mm | 3.750 mm | 4.717 mm | 69.062 | 13.88° | 19.60° | 0.9592 | 0.9589 |
+
+**Checks.**
+- At the slice centre the echo equals $e^{-\mathrm{TE}/T_2}$ to within 0.25 % and lies on the $x$ axis (phase $\sim10^{-15}$°).
+- Moving the slice to +10 mm changes $S$ by less than 0.015 %.
+- Crushers reduce $D$ for every $n$.
+
+**Match to the paper's ratio for n = 2.**
+For n = 2, `stage4_g_match.py` looks for the $g$ that reproduces the paper's ratio $S_0(2)/S_0(3) = 771.08/779.92 = 0.9887$.
+A coarse scan (step 0.025) followed by a fine scan (step 0.005) gives **g = 0.485** (ratio 0.9889). It is stored as `n2_paper_match` in `results/g180.json`.
+The default rule above is unchanged.
+
+![Stage 4 echo profiles](figures/stage4_echo.png)
+
+**Top row:** the excitation profile, and the echo profiles at $g = 1$ and at $g_\text{opt}$.
+**Bottom row:** $M_z$ after the 180° pulse alone. The lighter bands are the neighbouring slices at a 20 % gap (centres ±6 mm). The 180° pulse already reaches into them; this is where crosstalk comes from.
+
+![Stage 4 g scan](figures/stage4_g_scan.png)
+
+---
+
+## Stage 5: Multislice crosstalk
+
+`run_multislice` in `src/sequence.py`, `experiments/stage5_multislice.py`, `tests/test_multislice.py`
+
+**Model.**
+- One magnetisation state covers the whole object: ±75 mm, $\Delta z$ = 0.05 mm, $K = 4$ copies throughout. It is created once, so every slice's pulses also act on all the other slices.
+- Slice centres, with slice 1 at $+z$:
+
+$$
+z_k = \Big(\tfrac{N_S+1}{2} - k\Big)\,\mathrm{thk}\,(1+\text{gap}).
+$$
+
+- Each slice gets one TR<sub>min</sub> slot (one `spin_echo`), followed by an ideal spoiler that sets $M_{xy} = 0$.
+- After all $N_S$ slots, $\mathbf M$ relaxes until TR. With $N_S = 13$, $13 \times 35$ ms = 455 ms = TR.
+- The acquisition order can be sequential or interleaved (odd slices first, then even).
+
+**Tests** (n = 3, $g_\text{opt}$ = 0.675):
+
+| Test | Result |
+|---|---|
+| $N_S = 1$ on the large grid vs Stage 4 | identical to $10^{-10}$ |
+| Gap 100 %, $N_S$ = 5 | all slices within 0.2 % of $S_0$ (no crosstalk) |
+| Gap 20 %, $N_S$ = 3 | $S/S_0$ = 0.99998, 0.95594, 0.95521 |
+| Same, with $\mathbf M$ reset after each slot | all within 0.002 % of $S_0$, so the loss is crosstalk |
+| After a spoiled slot | $\max\lvert M_{xy}\rvert$ = 0 |
+
+**Result** (n = 3, gap 20 %, $N_S$ = 13, sequential, first TR):
+
+| slice | 1 | 2 | 3 | … | 7 | … | 13 |
+|---|---|---|---|---|---|---|---|
+| $z$ (mm) | +36 | +30 | +24 | | 0 | | −36 |
+| $S/S_0$ (%) | 99.94 | 95.59 | 95.52 | | 95.47 | | 95.43 |
+| $D$ (°) | 10.82 | 10.86 | 10.89 | | 10.93 | | 10.84 |
+
+Slice 1 is excited first, on fresh magnetisation.
+Every later slice loses about 4.5 % of its signal.
+The 90° and 180° pulses of the slice before it, applied one TR<sub>min</sub> (35 ms) earlier, cut a notch into its near edge, and $T_1$ = 809 ms is far too long for that notch to recover in 35 ms.
+The run takes about 30–40 s.
+
+![Stage 5 Mz dents](figures/stage5_mz_dents.png)
+
+The figure shows $M_z$ just before slices 6 and 7.
+Slices already acquired are still mostly saturated, near $M_z \approx 0$.
+The slice about to be acquired has a dip to about 0.8 at the edge facing the previous slice.
+
+![Stage 5 profiles](figures/stage5_profiles.png)
+
+**Left:** all 13 echo profiles. **Right:** slice 6 compared with the single-slice profile. The loss is on the side facing slice 5.
+
+**Note on a stimulated echo.**
+Each multislice profile has a bump of about 0.13 *just outside* its slice, on the side of the previously excited neighbour.
+It is a stimulated echo. The previous slot's crushers and 180° pulse leave a crusher-phase pattern in $M_z$, and because every slot uses identical crushers, the next 180° pulse turns that pattern back into signal.
+- Averaging $M_z$ over the copies before the slot removes it (0.138 → 0.0002).
+- It is the same for $K$ = 4 and $K$ = 8, so it isn't caused by using only 4 copies.
+- It changes $S$ by only about 0.02 %, because it lies mostly outside the slice.
+
+It is left in the model for now.
+
+---
+
+## Test summary
+
+`pytest -v -s tests`: **44 passed**.
+- `test_bloch.py`: 7 tests
+- `test_pulses.py`: 14 tests
+- `test_sequence.py`: 18 tests
+- `test_multislice.py`: 5 tests
