@@ -60,22 +60,49 @@ def hard_pulse(M, axis, angle_deg):
     return rotate(M, b[0], b[1], b[2], 1.0)
 
 
-def apply_rf(M, z, shape, flip_deg, phase_deg, G, zk, P):
+def apply_rf(M, z, shape, flip_deg, phase_deg, G, zk, P, method="frame"):
     """Shaped RF pulse played with slice-select gradient G (T/m), at spin positions z (m).
-    shape = (t, a) from pulses.sinc_pulse, sampled with step P['dt'].
+    shape = (t, a) from pulses.sinc_pulse, sampled with step P['dt'] (midpoints t_j).
     - Amplitude: a small-angle rotation adds gamma*B1*dt, so the on-resonance flip
       angle is gammaB1max * sum(a) * dt. Solve for gammaB1max.
-    - Slice position: a spin at z precesses at -GAMMA*G*z (left-handed). Modulating
-      the B1 phase at wk = -GAMMA*G*zk keeps B1 on resonance at zk, which moves the slice there.
+    - Slice position: a spin at z precesses at -GAMMA*G*z (left-handed). The RF must
+      follow the spins at zk, i.e. carry the phase wk*t with wk = -GAMMA*G*zk.
     - phase_deg sets the B1 axis in the transverse plane (0 = +x, 90 = +y).
-    Each step uses the exact rotation about (b1x, b1y, GAMMA*G*z), then exact relaxation."""
+
+    method='modulated': B1 phase modulated at wk in the base rotating frame; each step
+      rotates about (b1x, b1y, GAMMA*G*z). The phase advances wk*dt per step, so the
+      piecewise-constant B1 becomes inaccurate far off centre (error ~ (wk*dt)^2).
+    method='frame' (default): simulate in a frame that co-rotates with the spins at zk.
+      Let the frame coincide with the base frame at the pulse start t0 = -Tp/2. Then
+        base phase = frame phase + wk*(t - t0).
+      * The RF, with base phase wk*t + phi0, has the constant frame phase phi0 + wk*t0,
+        so only the real envelope a(t) is sampled (no fast phase).
+      * A spin at z has base precession rate -GAMMA*G*z, so its frame rate is
+        -GAMMA*G*z - wk = -GAMMA*G*(z - zk): use bz = GAMMA*G*(z - zk).
+      * At the end (t1 = t0 + Tp) convert back by adding the phase the frame has
+        gained relative to the base frame, wk*Tp = -GAMMA*G*zk*Tp: one z-rotation.
+        This equals the phase spins at zk accumulate in the base frame over the pulse.
+      Relaxation commutes with z-rotations, so it can be applied in the frame.
+    Each step: exact rotation, then exact relaxation."""
     t, a = shape
     dt = P['dt']
     gB1max = np.deg2rad(flip_deg) / (np.sum(a) * dt)
     wk = -GAMMA * G * zk
-    b1 = gB1max * a * np.exp(1j * (wk * t + np.deg2rad(phase_deg)))
-    bz = GAMMA * G * np.asarray(z, float)
+    z = np.asarray(z, float)
+    if method == "modulated":
+        b1 = gB1max * a * np.exp(1j * (wk * t + np.deg2rad(phase_deg)))
+        bz = GAMMA * G * z
+    elif method == "frame":
+        Tp = len(t) * dt
+        t0 = t[0] - dt / 2
+        b1 = gB1max * a * np.exp(1j * (np.deg2rad(phase_deg) + wk * t0))
+        bz = GAMMA * G * (z - zk)
+    else:
+        raise ValueError(method)
     for j in range(len(t)):
         M = rotate(M, b1[j].real, b1[j].imag, bz, dt)
         M = relax(M, dt, P)
+    if method == "frame":
+        # add phase wk*Tp; a left-handed z-rotation by angle x changes the phase by -x
+        M = rotate(M, 0.0, 0.0, -wk * Tp, 1.0)
     return M
