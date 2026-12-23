@@ -19,6 +19,7 @@ This README is updated after each stage.
 | 6 | Acquisition order: sequential vs interleaved | done (first pass) |
 | 7–10 | Reproducing the paper's Tables 1–4 (33-run sweep, comparison, checks) | done (first pass) |
 | 11a | Sensitivity tests for the dispersion and ±2π mismatches; exact slice-offset RF; one g rule | done |
+| 11b | Extensions: steady state (E5) and T1 sweep (E6) | done |
 
 ---
 
@@ -44,6 +45,8 @@ python -m venv .venv
 .venv/Scripts/python.exe -m experiments.sens_n2               # about 18 minutes, resumable
 .venv/Scripts/python.exe -m experiments.rule_scan             # about 25 minutes, resumable
 .venv/Scripts/python.exe -m experiments.core_sweep --set paper_fit   # NS 13 runs with the paper-fit g
+.venv/Scripts/python.exe -m experiments.ext_steady_state      # E5, about 25 minutes, resumable
+.venv/Scripts/python.exe -m experiments.ext_t1_sweep          # E6, about 25 minutes, resumable (--no-steady: first pass only)
 ```
 
 ```
@@ -60,6 +63,8 @@ results/core/       core sweep: runs/*.json, profiles/*.npz, tables.md
 src/results_io.py   loading the sweep results and the paper's tables
 src/runner.py       run one configuration and save it (resumable); used by the sensitivity studies
 results/sens/       sensitivity runs and verdicts.json
+src/ext.py          multi-TR runs with per-TR S and D (extensions)
+results/ext/        extension runs (steady state, T1 sweep)
 ```
 
 ## Parameters and conventions
@@ -677,6 +682,81 @@ No single fraction fits every pulse. ±2π prefers about 0.92, while ±3π and �
 
 With the paper-fit rule, ±2π gets within about 2 percentage points of the paper, but ±3π and ±4π move above the paper's values.
 The default rule fits ±3π and ±4π better. A fit per pulse, such as $g$ = 0.525 for ±2π from Stage 11a, fits better than any single rule.
+
+## Stage 11b: Extensions: steady state (E5) and T1 sweep (E6)
+
+`src/ext.py`, `experiments/ext_steady_state.py`, `experiments/ext_t1_sweep.py`; runs in `results/ext/runs/` (resumable), figures in `figures/ext/`.
+
+All defaults are unchanged: $g = g_\text{opt}$, frame RF, spoiler on, K = 4.
+
+`run_multislice` repeats the NS-slot loop for $n_\text{TR}$ TRs on the same magnetisation, and every TR's per-slice $S$ and $D$ are saved.
+Each multislice run has its own single-slice baseline with the same $n_\text{TR}$ and the same T1. TR $i$ is normalised to the baseline's $S_0$ at TR $i$.
+This matters because the single slice is not fully relaxed either. With the spoiler and the spin echo's 180°, its own $M_z$ settles at about
+
+```math
+M_{z,\text{ss}} \approx M_0\left(1 - 2e^{-(TR - TE/2)/T_1} + e^{-TR/T_1}\right),
+```
+
+which is about 40 % of $M_0$ for T1 = 809 ms and TR = 455 ms. The simulated $S_0$ at TR 6 is 40.9 % of TR 1 for ±3π.
+As a check, TR 1 of every E5 run equals the corresponding run in `results/core` exactly (difference 0).
+
+### E5: steady state (n = 2, 3, 4; NS 13; gap 20 %; $n_\text{TR}$ = 6)
+
+![steady-state per-slice](figures/ext/fig_ss_per_slice_n3.png)
+![class means vs TR](figures/ext/fig_ss_class_vs_TR.png)
+
+| n | order | | mean % | CV % | odd % | even % | slice 1 % | 2..13 % |
+|---|---|---|---|---|---|---|---|---|
+| 2 | int | first pass | 88.44 | 14.26 | 99.66 | 75.35 | | |
+| 2 | int | TR 6 | 85.46 | 3.17 | 86.38 | 84.38 | | |
+| 2 | seq | first pass | 84.40 | 5.55 | | | 100.00 | 83.10 |
+| 2 | seq | TR 6 | 83.24 | 5.37 | | | 98.06 | 82.01 |
+| 3 | int | first pass | 96.70 | 3.74 | 99.92 | 92.95 | | |
+| 3 | int | TR 6 | 95.89 | 0.86 | 96.17 | 95.56 | | |
+| 3 | seq | first pass | 95.83 | 1.31 | | | 100.00 | 95.48 |
+| 3 | seq | TR 6 | 95.44 | 1.30 | | | 99.56 | 95.10 |
+| 4 | int | first pass | 95.19 | 5.58 | 99.91 | 89.68 | | |
+| 4 | int | TR 6 | 93.14 | 1.49 | 93.62 | 92.58 | | |
+| 4 | seq | first pass | 93.94 | 1.94 | | | 100.00 | 93.44 |
+| 4 | seq | TR 6 | 92.53 | 2.06 | | | 98.80 | 92.01 |
+
+- **Interleaved.** In the first pass the odd slices are clean only because they come first. From TR 2 on, each odd slice's even neighbours were hit at the end of the previous TR, 7 slots (245 ms) earlier, which is the same delay the even slices see. So the two classes become almost equal: CV drops from 3.7 % to 0.9 % for ±3π and from 14.3 % to 3.2 % for ±2π.
+  Only the edge slices 1 and 13, which have a single neighbour, stay higher.
+- **Sequential.** Slice 1 is now hit by slice 2 from the previous TR, 12 slots earlier, so it is only slightly damaged (99.6 % for ±3π). The CV is almost unchanged.
+- **Means.** Both means drop by 0.4–3 percentage points. Interleaved stays above sequential for ±2π and ±3π and is about equal to it for ±4π (93.1 vs 92.5).
+- **Convergence.** The classes oscillate at TR 2–3 and settle by TR 4–5. For ±3π, $n_\text{TR}$ = 6 vs 8 changes the last-TR mean by −0.027 pp and the CV by less than 0.01 pp; the largest per-slice difference is 0.035 pp.
+- **Dispersion.** D/D0 stays at 0.96–1.00.
+
+### E6: T1 sweep (n = 3; NS 13; gap 20 %; T2 = 101 ms; g = gray-matter $g_\text{opt}$)
+
+The damage a slice carries is the part of its neighbours' saturation that has not recovered when it is excited:
+
+```math
+\text{recovered fraction} = 1 - e^{-t/T_1}, \qquad t = \begin{cases} 35\ \text{ms} & \text{sequential (previous slice)} \\ 210,\ 245\ \text{ms} & \text{interleaved even slices (neighbours } k{+}1,\ k{-}1) \end{cases}
+```
+
+![T1 sweep](figures/ext/fig_t1_sweep.png)
+
+| T1 (ms) | mean int | mean seq | CV int | CV seq | int even % | seq 2..13 % | $1-e^{-35/T_1}$ | $1-e^{-210/T_1}$ | $1-e^{-245/T_1}$ |
+|---|---|---|---|---|---|---|---|---|---|
+| 400 | 97.49 | 96.00 | 2.80 | 1.25 | 94.66 | 95.66 | 8.4 | 40.8 | 45.8 |
+| 600 | 97.00 | 95.89 | 3.39 | 1.29 | 93.59 | 95.55 | 5.7 | 29.5 | 33.5 |
+| 809 | 96.70 | 95.83 | 3.74 | 1.31 | 92.95 | 95.48 | 4.2 | 22.9 | 26.1 |
+| 1000 | 96.53 | 95.80 | 3.94 | 1.32 | 92.58 | 95.45 | 3.4 | 18.9 | 21.7 |
+| 1200 | 96.40 | 95.78 | 4.10 | 1.33 | 92.30 | 95.42 | 2.9 | 16.1 | 18.5 |
+| 1400 | 96.30 | 95.76 | 4.21 | 1.33 | 92.09 | 95.41 | 2.5 | 13.9 | 16.1 |
+| 1600 | 96.23 | 95.75 | 4.30 | 1.33 | 91.94 | 95.39 | 2.2 | 12.3 | 14.2 |
+| 2000 | 96.13 | 95.73 | 4.43 | 1.34 | 91.71 | 95.38 | 1.7 | 10.0 | 11.5 |
+| 2500 | 96.04 | 95.72 | 4.53 | 1.35 | 91.53 | 95.36 | 1.4 | 8.1 | 9.3 |
+| 3000 | 95.98 | 95.71 | 4.60 | 1.35 | 91.40 | 95.35 | 1.2 | 6.8 | 7.8 |
+| 3500 | 95.94 | 95.70 | 4.65 | 1.35 | 91.31 | 95.34 | 1.0 | 5.8 | 6.8 |
+| 4000 | 95.91 | 95.70 | 4.69 | 1.35 | 91.24 | 95.34 | 0.9 | 5.1 | 5.9 |
+
+- **Sequential (first pass).** The values hardly depend on T1: the damaged class goes from 95.66 % to 95.34 %. Even at T1 = 400 ms only 8 % recovers in 35 ms, so the damage is set by the pulse profiles, not by T1.
+- **Interleaved (first pass).** The even class falls from 94.7 % to 91.2 % as the 210–245 ms recovery shrinks from 41–46 % to 5–6 %. The interleaved advantage over sequential shrinks from 1.5 pp to 0.2 pp, and its CV rises from 2.8 % to 4.7 %.
+- **Crossing.** The two means approach each other but do not cross in 400–4000 ms, in either the first pass or the steady state. Interleaved stays at least as good.
+- **Steady state** ($n_\text{TR}$ = 6; T1 = 400, 809, 2000, 4000 ms). Interleaved is still better by 0.9, 0.45, 0.2 and 0.1 pp, with CV below 1 %.
+  At long T1 the steady-state single-slice signal itself becomes small ($S_0$ at TR 6 is 9.8 % of TR 1 at 4000 ms) and its $D_0$ grows (10.9° to 13.0°). Ratios there mix changes in the baseline with crosstalk, which explains the upturn at 4000 ms and the D/D0 of 0.86.
 
 ---
 
