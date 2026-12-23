@@ -40,30 +40,33 @@ def voxel_avg(M, K):
     return M.reshape(3, K, -1).mean(axis=1)
 
 
-def excite(M, zt, n, zk, P, rephase_frac=0.5):
-    """90 deg about y (phase 90) with G90, then the rephasing lobe."""
+def excite(M, zt, n, zk, P, rephase_frac=0.5, b1_scale=1.0):
+    """90 deg about y (phase 90) with G90, then the rephasing lobe.
+    b1_scale: transmit-field error; the actual flip is b1_scale * 90 deg."""
     shape, G = sinc_pulse(n, P['tau'], P['dt']), g90(P)
     Tp = 2 * n * P['tau']
-    M = apply_rf(M, zt, shape, 90, 90, G, zk, P)
+    M = apply_rf(M, zt, shape, 90 * b1_scale, 90, G, zk, P)
     return grad_lobe(M, zt, -rephase_frac * G * Tp)
 
 
-def spin_echo(M, zt, n, zk, g, P, K=K, rephase_frac=0.5):
+def spin_echo(M, zt, n, zk, g, P, K=K, rephase_frac=0.5, b1_scale=1.0):
     """One TR of a spin echo. Times are measured from the centre of the 90:
       90 (-Tp/2..Tp/2) | rephase | relax to the 180 start | crush |
       180 about x with g*G90 (TE/2 +- Tp/2) | crush | relax to TE -> echo |
       relax until the next 90 would start (TRmin - Tp/2).
     The 180's own gradient is symmetric about its centre, so it refocuses itself.
-    g < 1 widens the 180 slice (thickness is proportional to 1/gradient)."""
+    g < 1 widens the 180 slice (thickness is proportional to 1/gradient).
+    b1_scale: transmit-field (B1+) error. B1 scales every pulse's amplitude, so both
+    flip angles scale with it: 90 -> b1_scale*90, 180 -> b1_scale*180."""
     Tp = 2 * n * P['tau']
     assert P['TE'] / 2 - Tp >= 0, "pulses overlap: TE/2 < Tp"
     assert P['TRmin'] - P['TE'] - Tp / 2 >= 0, "TRmin too short"
     nz = M.shape[1] // K
     shape, G = sinc_pulse(n, P['tau'], P['dt']), g90(P)
-    M = excite(M, zt, n, zk, P, rephase_frac)
+    M = excite(M, zt, n, zk, P, rephase_frac, b1_scale)
     M = relax(M, P['TE'] / 2 - Tp, P)
     M = crush(M, nz, K)
-    M = apply_rf(M, zt, shape, 180, 0, g * G, zk, P)
+    M = apply_rf(M, zt, shape, 180 * b1_scale, 0, g * G, zk, P)
     M = crush(M, nz, K)
     M = relax(M, P['TE'] / 2 - Tp / 2, P)
     M_echo = M.copy()
@@ -186,7 +189,7 @@ def order(NS, mode):
 
 def run_multislice(NS, gap, n, mode, g, P, K=K, spoil=True, n_TR=1,
                    reset_each_slice=False, snapshot_before=False, z=Z_MULTI,
-                   rephase_frac=0.5, region="nominal"):
+                   rephase_frac=0.5, region="nominal", b1_scale=1.0):
     """Multislice spin echo: one magnetisation state M for the whole object, so every
     slice's 90 and 180 also act on the neighbouring slices (their sidelobes and the
     180's wide refocusing band). That partially saturates or inverts the neighbours'
@@ -196,6 +199,7 @@ def run_multislice(NS, gap, n, mode, g, P, K=K, spoil=True, n_TR=1,
     reset_each_slice: put M back to equilibrium after each slot (test switch: no crosstalk).
     K = 1: no crushers. rephase_frac: area of the 90's rephasing lobe (x G90*Tp).
     region: which positions count as the slice in the metrics (metrics.region_mask).
+    b1_scale: multiplies the flip angle of every RF pulse (90 and 180, all slices).
     Returns dict: per_tr = [{k: (S, D)} for each TR]; for the last TR: mz_before
     {k: voxel-averaged Mz before slice k} (if snapshot_before), profiles
     {k: echo |Mxy(z)|} and echoes {k: voxel-averaged echo M (3 x Nz)}; z; centres;
@@ -212,7 +216,7 @@ def run_multislice(NS, gap, n, mode, g, P, K=K, spoil=True, n_TR=1,
         for k in order(NS, mode):
             if snapshot_before and last:
                 mz_before[k] = voxel_avg(M, K)[2].copy()
-            M_echo, M = spin_echo(M, zt, n, centres[k], g, P, K, rephase_frac)
+            M_echo, M = spin_echo(M, zt, n, centres[k], g, P, K, rephase_frac, b1_scale)
             Me = voxel_avg(M_echo, K)
             res[k] = slice_metrics(Me, z, centres[k], P['thk'], region)
             if last:

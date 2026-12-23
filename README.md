@@ -20,6 +20,7 @@ This README is updated after each stage.
 | 7–10 | Reproducing the paper's Tables 1–4 (33-run sweep, comparison, checks) | done (first pass) |
 | 11a | Sensitivity tests for the dispersion and ±2π mismatches; exact slice-offset RF; one g rule | done |
 | 11b | Extensions: steady state (E5) and T1 sweep (E6) | done |
+| ext | Model-based crosstalk correction with a mismatched model (Part B) | done |
 
 ---
 
@@ -29,7 +30,7 @@ This README is updated after each stage.
 python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r requirements.txt     # Windows; use .venv/bin/python elsewhere
 
-# tests (73 tests, about 3 minutes; test_core needs the sweep results)
+# tests (78 tests, about 3 minutes; test_core needs the sweep results)
 .venv/Scripts/python.exe -m pytest -v -s tests
 
 # experiments: run from the project root, as modules
@@ -47,6 +48,7 @@ python -m venv .venv
 .venv/Scripts/python.exe -m experiments.core_sweep --set paper_fit   # NS 13 runs with the paper-fit g
 .venv/Scripts/python.exe -m experiments.ext_steady_state      # E5, about 25 minutes, resumable
 .venv/Scripts/python.exe -m experiments.ext_t1_sweep          # E6, about 25 minutes, resumable (--no-steady: first pass only)
+.venv/Scripts/python.exe -m experiments.ext_correction        # about 15 minutes, resumable (--n 2 / --n 3 to split)
 ```
 
 ```
@@ -758,11 +760,82 @@ The damage a slice carries is the part of its neighbours' saturation that has no
 - **Steady state** ($n_\text{TR}$ = 6; T1 = 400, 809, 2000, 4000 ms). Interleaved is still better by 0.9, 0.45, 0.2 and 0.1 pp, with CV below 1 %.
   At long T1 the steady-state single-slice signal itself becomes small ($S_0$ at TR 6 is 9.8 % of TR 1 at 4000 ms) and its $D_0$ grows (10.9° to 13.0°). Ratios there mix changes in the baseline with crosstalk, which explains the upturn at 4000 ms and the D/D0 of 0.86.
 
+## Extension: model-based crosstalk correction with a mismatched model (Part B)
+
+`experiments/ext_correction.py`; runs in `results/ext/correction/runs/` (resumable), summary in `results/ext/correction/summary.json`.
+
+**New switch: `b1_scale`** (default 1.0) in `run_multislice` / `spin_echo` / `excite`. It models a transmit-field (B1+) error by multiplying the flip angle of every RF pulse (the 90 and the 180, on all slices) by the same factor.
+`tests/test_b1_scale.py` (5 tests) checks that:
+- `b1_scale = 1` reproduces the saved single-slice and NS 3 runs bit for bit;
+- a 10 % error lowers the single-slice signal (to 94.6 % at ×0.9 and 98.8 % at ×1.1).
+
+**Method.** Crosstalk multiplies each slice's signal by a factor that the simulation predicts. Dividing it out gives the corrected signal:
+
+```math
+r_k^\text{model} = \frac{S_k^\text{model}}{S_0^\text{model}}, \qquad
+S_k^\text{corr} = \frac{S_k^\text{true}}{r_k^\text{model}}, \qquad
+\text{bias} = \max_k \left|\frac{S_k^\text{corr}}{S_0^\text{true}} - 1\right|.
+```
+
+- **Model:** the defaults (T1 = 809 ms, B1 ×1, $g = g_\text{opt}$).
+- **Truth:** the same simulation with one parameter changed; its own single-slice run gives $S_0^\text{true}$.
+- **Cases:** NS 13, gap 20 %, first pass.
+- **Matched check:** when truth = model, the correction is exact (CV after 0, bias 0).
+
+![residual CV](figures/ext/correction_residual.png)
+![worst case](figures/ext/correction_example.png)
+
+Sorted by bias within each n:
+
+| n | order | mismatch (truth) | CV before % | CV after % | bias % | mean % |
+|---|---|---|---|---|---|---|
+| 2 | int | matched | 14.26 | 0.000 | 0.00 | 100.00 |
+| 2 | seq | matched | 5.55 | 0.000 | 0.00 | 100.00 |
+| 2 | seq | T1 1200 ms | 5.63 | 0.067 | 0.25 | 99.78 |
+| 2 | seq | T1 600 ms | 5.47 | 0.070 | 0.26 | 100.23 |
+| 2 | seq | T1 2000 ms | 5.70 | 0.123 | 0.45 | 99.60 |
+| 2 | seq | B1 x0.9 | 6.37 | 0.698 | 2.54 | 97.73 |
+| 2 | seq | B1 x1.1 | 6.46 | 0.773 | 2.73 | 97.50 |
+| 2 | int | T1 600 ms | 12.85 | 1.475 | 2.90 | 101.34 |
+| 2 | int | T1 1200 ms | 15.75 | 1.552 | 2.97 | 98.63 |
+| 2 | int | B1 x0.9 | 16.22 | 2.047 | 3.88 | 98.27 |
+| 2 | int | B1 x1.1 | 16.50 | 2.333 | 4.48 | 97.91 |
+| 2 | seq | g +0.05 (0.500) | 3.94 | 1.384 | 5.25 | 104.83 |
+| 2 | int | T1 2000 ms | 17.12 | 2.982 | 5.63 | 97.40 |
+| 2 | seq | g 0.525 (paper fit) | 3.43 | 1.817 | 7.00 | 106.43 |
+| 2 | seq | g -0.05 (0.400) | 8.30 | 2.355 | 7.90 | 92.73 |
+| 2 | int | g +0.05 (0.500) | 10.43 | 3.968 | 8.02 | 103.72 |
+| 2 | int | g -0.05 (0.400) | 19.06 | 5.030 | 9.84 | 95.19 |
+| 2 | int | g 0.525 (paper fit) | 8.96 | 5.483 | 11.25 | 105.22 |
+| 3 | int | matched | 3.74 | 0.000 | 0.00 | 100.00 |
+| 3 | seq | matched | 1.31 | 0.000 | 0.00 | 100.00 |
+| 3 | seq | T1 1200 ms | 1.33 | 0.017 | 0.06 | 99.94 |
+| 3 | seq | T1 600 ms | 1.29 | 0.018 | 0.07 | 100.06 |
+| 3 | seq | T1 2000 ms | 1.34 | 0.032 | 0.12 | 99.90 |
+| 3 | seq | g +0.05 (0.725) | 1.14 | 0.158 | 0.58 | 100.53 |
+| 3 | int | T1 600 ms | 3.39 | 0.352 | 0.69 | 100.32 |
+| 3 | int | T1 1200 ms | 4.10 | 0.364 | 0.70 | 99.67 |
+| 3 | seq | g -0.05 (0.625) | 1.55 | 0.231 | 0.83 | 99.24 |
+| 3 | int | g +0.05 (0.725) | 3.28 | 0.456 | 0.90 | 100.42 |
+| 3 | int | g -0.05 (0.625) | 4.42 | 0.686 | 1.33 | 99.38 |
+| 3 | int | T1 2000 ms | 4.43 | 0.693 | 1.34 | 99.38 |
+| 3 | seq | B1 x0.9 | 0.83 | 0.461 | 1.69 | 101.56 |
+| 3 | seq | B1 x1.1 | 2.07 | 0.731 | 2.58 | 97.62 |
+| 3 | int | B1 x0.9 | 2.36 | 1.382 | 2.72 | 101.26 |
+| 3 | int | B1 x1.1 | 5.91 | 2.187 | 4.16 | 98.08 |
+
+**Verdicts** (absorbed = residual CV < 0.5 %):
+- **T1 mismatch (600–2000 ms):** absorbed in sequential acquisition for both pulses (CV after ≤ 0.12 %, bias ≤ 0.45 %). For n = 3 interleaved it is absorbed at 600 and 1200 ms but not at 2000 ms (0.69 %). For n = 2 interleaved it is not absorbed (1.5–3.0 %).
+  Why: sequential damage hardly depends on T1, because almost nothing recovers in 35 ms (E6). The interleaved even slices recover for 210–245 ms, so their damage scales with $e^{-t/T_1}$.
+- **B1 error (×0.9, ×1.1):** not absorbed in any configuration (0.46–2.3 %; only n = 3 sequential at ×0.9 is just below 0.5 %). A flip-angle error changes both how hard the neighbours' pulses hit and the slice's own profile, so the predicted factors no longer match.
+- **180-gradient mismatch ($g_\text{opt}$ ± 0.05; 0.525 for ±2π):** absorbed only for n = 3 sequential (≤ 0.23 %). Otherwise it is not absorbed, worst for n = 2 interleaved (4.0–5.5 % residual CV, up to 11 % bias), where the wide 180 band dominates the crosstalk.
+- **Ranking:** the shorter ±2π pulse is far more sensitive to model errors than ±3π. For both pulses, sequential order tolerates errors much better than interleaved, because its damage is smaller and spread evenly.
+
 ---
 
 ## Test summary
 
-`pytest -v -s tests`: **73 passed**.
+`pytest -v -s tests`: **78 passed**.
 - `test_bloch.py`: 7 tests
 - `test_pulses.py`: 14 tests
 - `test_sequence.py`: 18 tests
@@ -771,3 +844,4 @@ The damage a slice carries is the part of its neighbours' saturation that has no
 - `test_metrics.py`: 2 tests
 - `test_core.py`: 12 tests
 - `test_rf_frame.py`: 12 tests
+- `test_b1_scale.py`: 5 tests
