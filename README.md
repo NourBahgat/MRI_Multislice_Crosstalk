@@ -15,13 +15,37 @@ This README is updated after each stage.
 | 2 | Bloch operators (`src/bloch.py`) and their tests | done |
 | 3 | Sinc RF pulses, slice selection, slice profiles | done |
 | 4 | Single-slice spin echo: crushers, 180° gradient choice, $S$ and $D$ | done |
-| 5 | Multislice loop: crosstalk between slices | done (first pass) |
-| 6 | Acquisition order: sequential vs interleaved | done (first pass) |
-| 7–10 | Reproducing the paper's Tables 1–4 (33-run sweep, comparison, checks) | done (first pass) |
+| 5 | Multislice loop: crosstalk between slices | done (first pass; steady state in 11b) |
+| 6 | Acquisition order: sequential vs interleaved | done (first pass; steady state in 11b) |
+| 7–10 | Reproducing the paper's Tables 1–4 (33-run sweep, comparison, checks) | done (re-run with the frame RF method) |
 | 11a | Sensitivity tests for the dispersion and ±2π mismatches; exact slice-offset RF; one g rule | done |
 | 11b | Extensions: steady state (E5) and T1 sweep (E6) | done |
 | ext | Model-based crosstalk correction with a mismatched model (Part B, B-steady) | done |
 | ext | Crosstalk decomposition: neighbours' 90° vs 180° | done |
+
+### Key findings so far
+
+All numbers below are for $N_S$ = 13 and a 20 % gap, as a percentage of the single-slice signal $S_0$, unless stated otherwise.
+
+1. **Reproduction of the paper.**
+   - ±3π matches the paper's mean signal to within 0.3 percentage points (pp): interleaved 96.70 vs 96.91, sequential 95.83 vs 96.10.
+   - ±4π is within 1 pp.
+   - ±2π is 4–6 pp below the paper with the default 180° gradient rule (frac 0.95).
+   - One rule for all pulses fits best at frac 0.93 (RMS error 1.04 pp). It brings ±2π within 2 pp but pushes ±3π and ±4π above the paper.
+2. **Phase dispersion.** Our $D/D_0$ stays at about 1, whereas the paper reports $D/D_0$ > 1.4 that rises with $N_S$. None of the variants tested in Stage 11a reproduces this, so it is still open.
+3. **What causes the crosstalk.** 98–99 % of the loss on a slice comes from the neighbours' 180° pulses, whose band (gradient scale $g$ < 1) is wider than the slice. The neighbours' 90° sidelobes cost only 0.1–0.3 %.
+4. **Acquisition order.**
+   - In the first pass, interleaved gives the higher mean, but it splits the slices into a clean class and a damaged class (CV 3.7 % vs 1.3 % for ±3π).
+   - In steady state the two classes level out (interleaved CV 0.9 %), and interleaved stays at least as good as sequential.
+5. **T1.**
+   - Sequential crosstalk hardly depends on T1, because almost nothing recovers in 35 ms.
+   - Interleaved damage grows with T1, so its advantage shrinks from 1.5 pp at 400 ms to 0.2 pp at 4000 ms.
+   - The two orders' means do not cross between 400 and 4000 ms.
+6. **Model-based correction.**
+   - Dividing each slice by its predicted crosstalk factor is exact when the model matches the scanner.
+   - It absorbs T1 errors in sequential order, and in steady state in both orders.
+   - It does not absorb a 10 % B1 error or a ±0.05 error in the 180° gradient scale (residual CV up to 2–5 % for ±2π).
+7. **Numerics.** The exact slice-offset RF method (`method='frame'`) removes the $\Delta t^2$ phase error for off-centre slices. A slice at 60 mm gives exactly 100.0000 % of $S_0$.
 
 ---
 
@@ -56,7 +80,8 @@ python -m venv .venv
 ```
 src/bloch.py        Bloch operators: rotate, relax, grad_lobe, hard_pulse, apply_rf; default parameters P
 src/pulses.py       sinc_pulse, slice-select gradient g90, small-tip profile
-src/sequence.py     spin_echo, crushers, g180 optimisation and cache, multislice loop
+src/sequence.py     spin_echo, crushers, g180 optimisation and cache, multislice loop;
+                    switches: n_TR, spoil, b1_scale, play_90/play_180 (spin_echo), neighbour_mode/target
 src/metrics.py      FWHM, slice signal S and phase dispersion D, run summary (mean, SD, CV)
 experiments/        one script per stage, writing to figures/
 tests/              pytest tests for each module
@@ -67,8 +92,13 @@ results/core/       core sweep: runs/*.json, profiles/*.npz, tables.md
 src/results_io.py   loading the sweep results and the paper's tables
 src/runner.py       run one configuration and save it (resumable); used by the sensitivity studies
 results/sens/       sensitivity runs and verdicts.json
+results/rule/       one-rule g scan runs (Stage 11a wrap-up); best rule stored as paper_fit_rule in g180.json
+results/core_fit/   NS 13 runs with the paper-fit g values
 src/ext.py          multi-TR runs with per-TR S and D (extensions)
-results/ext/        extension runs (steady state, T1 sweep)
+results/ext/runs/        steady-state and T1-sweep runs (E5, E6, B-steady)
+results/ext/correction/  correction runs and summary.json
+results/ext/decomp/      90/180 decomposition runs, Mz before the target, summary.json
+figures/            one folder or file set per stage: figures/core, figures/sens, figures/ext
 ```
 
 ## Parameters and conventions
@@ -217,6 +247,7 @@ b_{1}(t_j) = \gamma B_{1,\max}\,a_j\,e^{i(\omega_k t_j + \phi)}.
 ```
 
 Each step rotates about $(\Re b_1, \Im b_1, \gamma G z)$ and then relaxes.
+This phase-modulated form is now `method='modulated'`. Since the Stage 11a wrap-up the default is `method='frame'`, which is exact for off-centre slices (see that section).
 After the pulse, a rephasing lobe with area $-G T_p/2$ removes the linear phase that builds up across the slice during the pulse.
 
 **Small-tip approximation.** For small flip angles, the slice profile is the Fourier transform of the RF envelope:
@@ -442,6 +473,8 @@ $M_z$ before slices 6 and 7 for interleaved order. All odd slices are already ac
 ## Stages 7–10: Reproducing the paper's Tables 1–4
 
 `experiments/core_sweep.py`, `experiments/core_tables.py`, `src/results_io.py`, `tests/test_core.py`, `tests/test_metrics.py`
+
+> **Note.** The numbers in this section come from the original sweep, which used the phase-modulated RF method. The sweep was re-run with the exact `frame` method in the Stage 11a wrap-up, and the figures below are from that re-run. The values change by at most about 0.2 pp, except the ±4π cases at a 100 % gap that were above 100 %. The current tables are in [results/core/tables.md](results/core/tables.md), and the re-run checks pass 5 of 7.
 
 **Preparation (core behaviour unchanged).**
 - The $g_{180}$ cache in `results/g180.json` is now keyed by the *pulse* settings only: $n$, $\tau$, thk, $\Delta t$, grid, $K$, window, rephase fraction, and the scan rule. Changing tissue parameters ($T_1$, $T_2$, $M_0$) no longer invalidates it.
