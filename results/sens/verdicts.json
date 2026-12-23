@@ -1,0 +1,61 @@
+{
+ "best_settings": [
+  {
+   "rephase_frac": 0.52,
+   "region": "fwhm",
+   "D0": 3.263876553583382
+  },
+  {
+   "rephase_frac": 0.52,
+   "region": "mag50",
+   "D0": 3.263876553583382
+  }
+ ],
+ "variants": {
+  "A": {
+   "desc": "defaults (spoil on, K=4)",
+   "switches": {
+    "spoil": true,
+    "K": 4,
+    "rephase_frac": 0.5
+   },
+   "consistent": {
+    "3": false
+   }
+  },
+  "B": {
+   "desc": "spoil off, K=4",
+   "switches": {
+    "spoil": false,
+    "K": 4,
+    "rephase_frac": 0.5
+   },
+   "consistent": {
+    "3": false
+   }
+  },
+  "C": {
+   "desc": "spoil off, K=1 (paper Fig. 1)",
+   "switches": {
+    "spoil": false,
+    "K": 1,
+    "rephase_frac": 0.5
+   },
+   "consistent": {
+    "3": false
+   }
+  },
+  "D": {
+   "desc": "spoil on, K=4, rephase_frac 0.52",
+   "switches": {
+    "spoil": true,
+    "K": 4,
+    "rephase_frac": 0.52
+   },
+   "consistent": {
+    "3": false
+   }
+  }
+ },
+ "consistent_n3": []
+}

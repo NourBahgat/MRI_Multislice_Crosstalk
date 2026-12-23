@@ -18,13 +18,53 @@ def fwhm(z, m):
     return zr - zl
 
 
-def slice_metrics(Me, z, zk, thk):
+REGIONS = ("nominal", "central80", "fwhm", "mag50")
+
+
+def region_mask(Me, z, zk, thk, region="nominal"):
+    """Which positions count as 'the slice' for the metrics.
+    nominal:   |z - zk| <= thk/2 (default)
+    central80: |z - zk| <= 0.4 thk (central 80 % of the nominal slice)
+    fwhm:      between the half-maximum edges of this slice's echo |Mxy|
+    mag50:     every position with |Mxy| >= 50 % of the slice's maximum
+    fwhm and mag50 look only within |z - zk| <= thk, so neighbouring slices are excluded."""
+    d = np.abs(z - zk)
+    if region == "nominal":
+        return d <= thk / 2 + 1e-12
+    if region == "central80":
+        return d <= 0.4 * thk + 1e-12
+    win = d <= thk + 1e-12
+    mxy = np.hypot(Me[0], Me[1])
+    if region == "fwhm":
+        # Contiguous run of positions >= half max that contains the slice centre,
+        # with interpolated edges; clipped to the window if the profile never drops
+        # below half there (e.g. without crushers or spoiler).
+        zw, mw = z[win], mxy[win]
+        hmax = mw.max() / 2
+        i = int(np.argmin(np.abs(zw - zk)))
+        if mw[i] < hmax:
+            i = int(np.argmax(mw))
+        lo, hi = i, i
+        while lo > 0 and mw[lo - 1] >= hmax:
+            lo -= 1
+        while hi < mw.size - 1 and mw[hi + 1] >= hmax:
+            hi += 1
+        zl = np.interp(hmax, [mw[lo - 1], mw[lo]], [zw[lo - 1], zw[lo]]) if lo > 0 else zw[0]
+        zr = np.interp(hmax, [mw[hi + 1], mw[hi]], [zw[hi + 1], zw[hi]]) if hi < mw.size - 1 else zw[-1]
+        return (z >= zl) & (z <= zr)
+    if region == "mag50":
+        return win & (mxy >= 0.5 * mxy[win].max())
+    raise ValueError(region)
+
+
+def slice_metrics(Me, z, zk, thk, region="nominal"):
     """Signal and phase dispersion of the slice centred at zk (thickness thk).
     Me is 3 x Nz (voxel-averaged echo magnetisation).
     S: the receiver adds the transverse vectors of all isochromats in the slice,
        S = |sum Mx + i sum My| (Eq. 1). Phase spread reduces S.
-    D: RMS spread of the per-isochromat phase phi = arctan(My/|Mx|) (Eqs. 2-4)."""
-    sel = np.abs(z - zk) <= thk / 2 + 1e-12
+    D: RMS spread of the per-isochromat phase phi = arctan(My/|Mx|) (Eqs. 2-4).
+    region: which positions count as the slice (see region_mask)."""
+    sel = region_mask(Me, z, zk, thk, region)
     Mx, My = Me[0, sel], Me[1, sel]
     S = np.hypot(Mx.sum(), My.sum())
     phi = np.degrees(np.arctan(My / np.abs(Mx)))

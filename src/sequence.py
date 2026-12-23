@@ -169,7 +169,8 @@ def order(NS, mode):
 
 
 def run_multislice(NS, gap, n, mode, g, P, K=K, spoil=True, n_TR=1,
-                   reset_each_slice=False, snapshot_before=False, z=Z_MULTI):
+                   reset_each_slice=False, snapshot_before=False, z=Z_MULTI,
+                   rephase_frac=0.5, region="nominal"):
     """Multislice spin echo: one magnetisation state M for the whole object, so every
     slice's 90 and 180 also act on the neighbouring slices (their sidelobes and the
     180's wide refocusing band). That partially saturates or inverts the neighbours'
@@ -177,31 +178,35 @@ def run_multislice(NS, gap, n, mode, g, P, K=K, spoil=True, n_TR=1,
     Slot = one spin_echo of duration TRmin. After all NS slots, M relaxes until TR.
     spoil: zero the leftover transverse M after each slot (ideal spoiler).
     reset_each_slice: put M back to equilibrium after each slot (test switch: no crosstalk).
+    K = 1: no crushers. rephase_frac: area of the 90's rephasing lobe (x G90*Tp).
+    region: which positions count as the slice in the metrics (metrics.region_mask).
     Returns dict: per_tr = [{k: (S, D)} for each TR]; for the last TR: mz_before
-    {k: voxel-averaged Mz before slice k} (if snapshot_before) and profiles
-    {k: echo |Mxy(z)|}; z; centres; M = the final state."""
+    {k: voxel-averaged Mz before slice k} (if snapshot_before), profiles
+    {k: echo |Mxy(z)|} and echoes {k: voxel-averaged echo M (3 x Nz)}; z; centres;
+    M = the final state."""
     zt = tile_grid(z, K)
     centres = slice_centres(NS, gap, P['thk'])
     t_rest = P['TR'] - NS * P['TRmin']
     assert t_rest >= -1e-12, "NS * TRmin exceeds TR"
     M = equilibrium(zt.size, P)
-    per_tr, mz_before, profiles = [], {}, {}
+    per_tr, mz_before, profiles, echoes = [], {}, {}, {}
     for tr in range(n_TR):
         last = tr == n_TR - 1
         res = {}
         for k in order(NS, mode):
             if snapshot_before and last:
                 mz_before[k] = voxel_avg(M, K)[2].copy()
-            M_echo, M = spin_echo(M, zt, n, centres[k], g, P, K)
+            M_echo, M = spin_echo(M, zt, n, centres[k], g, P, K, rephase_frac)
             Me = voxel_avg(M_echo, K)
-            res[k] = slice_metrics(Me, z, centres[k], P['thk'])
+            res[k] = slice_metrics(Me, z, centres[k], P['thk'], region)
             if last:
                 profiles[k] = np.hypot(Me[0], Me[1])
+                echoes[k] = Me
             if spoil:
                 M[0:2] = 0.0
             if reset_each_slice:
                 M = equilibrium(zt.size, P)
         per_tr.append(res)
         M = relax(M, max(t_rest, 0.0), P)
-    return dict(per_tr=per_tr, mz_before=mz_before, profiles=profiles, z=z,
-                centres=centres, M=M)
+    return dict(per_tr=per_tr, mz_before=mz_before, profiles=profiles, echoes=echoes,
+                z=z, centres=centres, M=M)

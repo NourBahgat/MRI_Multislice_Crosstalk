@@ -18,6 +18,7 @@ This README is updated after each stage.
 | 5 | Multislice loop: crosstalk between slices | done (first pass) |
 | 6 | Acquisition order: sequential vs interleaved | done (first pass) |
 | 7–10 | Reproducing the paper's Tables 1–4 (33-run sweep, comparison, checks) | done (first pass) |
+| 11a | Sensitivity tests for the dispersion and ±2π mismatches | done |
 
 ---
 
@@ -39,6 +40,8 @@ python -m venv .venv
 .venv/Scripts/python.exe -m experiments.stage6_order          # about 3.5 minutes
 .venv/Scripts/python.exe -m experiments.core_sweep            # 33 runs, about 10 minutes, resumable (--force to redo)
 .venv/Scripts/python.exe -m experiments.core_tables           # reads results only: tables.md and figures/core
+.venv/Scripts/python.exe -m experiments.sens_dispersion       # about 5 minutes, resumable
+.venv/Scripts/python.exe -m experiments.sens_n2               # about 18 minutes, resumable
 ```
 
 ```
@@ -53,6 +56,8 @@ results/stage6_order.json   per-slice results of Stage 6 with all parameters
 results/paper_tables.json   the paper's Tables 1-4 (absolute values)
 results/core/       core sweep: runs/*.json, profiles/*.npz, tables.md
 src/results_io.py   loading the sweep results and the paper's tables
+src/runner.py       run one configuration and save it (resumable); used by the sensitivity studies
+results/sens/       sensitivity runs and verdicts.json
 ```
 
 ## Parameters and conventions
@@ -504,6 +509,99 @@ Lines are ours and open markers are the paper. ±3π (orange) sits on the paper'
 
 Each profile figure shows, from left to right: the single-slice profile, the interleaved overlay, the sequential overlay, and a zoom on slice 6.
 For ±2π, the sequential slices lose signal on *both* edges, not only $+z$. Its wide 180° pulse reaches past the nearest neighbour.
+
+## Stage 11a: Sensitivity tests for the two mismatches
+
+`experiments/sens_dispersion.py`, `experiments/sens_n2.py`, `src/runner.py`; results in `results/sens/`, figures in `figures/sens/`
+
+No default was changed. These switches were added:
+- `rephase_frac`: the area of the 90° pulse's rephasing lobe, as a multiple of $G_{90}T_p$.
+- `K = 1`: no crushers.
+- `spoil = False`: no spoiler.
+- A metrics `region` option, which sets the positions that count as "the slice":
+  - `nominal` (default): $|z - z_k| \le$ thk/2;
+  - `central80`: the central 80 % of the nominal slice;
+  - `fwhm`: between the half-maximum edges of the slice's own echo profile;
+  - `mag50`: every position with $|M_{xy}| \ge 50\,\%$ of the slice's maximum.
+
+Every run computes its own single-slice baseline with the same switches. The runs can be resumed.
+These studies use each pulse's cached $g_\text{opt}$, which was optimised at `rephase_frac` = 0.5.
+
+### Phase dispersion
+
+**(a) Single-slice $D_0$ (degrees, n = 3) vs rephasing area and region.** The paper's $D_0$ is 1.76°.
+
+| rephase_frac | nominal | central80 | fwhm | mag50 |
+|---|---|---|---|---|
+| 0.48 | 23.31 | 18.23 | 22.17 | 22.17 |
+| 0.50 (default) | 10.91 | 8.38 | 10.52 | 10.52 |
+| 0.51 | 5.07 | 3.96 | 5.06 | 5.06 |
+| **0.52** | **3.44** | 3.47 | **3.26** | **3.26** |
+| 0.53 | 8.79 | 7.71 | 8.12 | 8.12 |
+| 0.56 | 27.37 | 22.54 | 25.55 | 25.55 |
+
+- $D_0$ depends strongly on the rephasing area and is lowest between 0.51 and 0.52, near 3°. The default of exactly half the gradient area is not optimal for a 90° sinc pulse (Stage 3).
+- The region matters much less.
+- At the best setting (0.52 + `fwhm`), the $D_0$ ratios for n = 2 : 3 : 4 are 2.73 : 1 : 1.28, against the paper's 1.44 : 1 : 1.25. The optimum area depends on $n$.
+
+**(b) Sequence variants**, n = 3, comparing $D/D_0$ with the paper's 1.5–1.8:
+
+| variant | settings | $D_0$ | mean within 0.5 pp of the paper? | $D/D_0$ at gap 20 % | $D/D_0$ at gap 100 % |
+|---|---|---|---|---|---|
+| A | defaults (spoiler on, $K$ = 4) | 10.9° | yes, all 6 runs | 1.00 | 0.99 |
+| B | spoiler off, $K$ = 4 | 10.9° | yes | 0.98–1.04 | 0.99–1.01 |
+| C | spoiler off, $K$ = 1 (the paper's Fig. 1 sequence) | 16.1° | yes | 1.13–1.40 | 1.24–1.25 |
+| D | A with rephase_frac 0.52 | 3.4° | yes | 1.00 | 0.98 |
+
+**No variant is consistent with the paper.** All of them match the paper's mean signal, but none reaches $D/D_0 > 1.4$ everywhere.
+- In our model, crosstalk lowers the *magnitude* of the damaged slices (less $M_z$), but it does not change their phase. So $D$ stays at $D_0$ whenever the spoiler and crushers remove leftover transverse magnetisation.
+- Only C, which has neither, lets the leftover signal of neighbouring slices change the phase, and it gives the paper's trend ($D/D_0$ rising with $N_S$), but weaker.
+- Lowering $D_0$ (variant D) does not create a rise either.
+
+The paper's $D/D_0$ of about 1.7 must therefore come from something not in our model: for example a different definition of $D$, transverse coherences that last longer, or a different crusher scheme.
+
+![Dispersion variants](figures/sens/dispersion_variants.png)
+
+### ±2π (n = 2)
+
+**(a) Scan of $g$** (variant A). The table compares the $S_0$ ratio to n = 3 and the mean % of $S_0$ at $N_S$ = 13 with the paper. RMS is the root-mean-square difference over the four values, in percentage points.
+
+| g | $S_0/S_0(3)$ | int, gap 20 | seq, gap 20 | seq, gap 100 | RMS |
+|---|---|---|---|---|---|
+| paper | 0.9887 | 92.73 | 90.26 | 99.43 | |
+| 0.450 ($g_\text{opt}$) | 1.0023 | 88.50 | 84.46 | 97.20 | 3.82 |
+| 0.500 | 0.9824 | 91.33 | 88.49 | 99.30 | 1.17 |
+| **0.525** | 0.9708 | 92.47 | 89.84 | 99.68 | **0.94** |
+| 0.550 | 0.9581 | 93.21 | 90.79 | 99.84 | 1.58 |
+
+**Best $g$ for n = 2 is 0.525** (RMS 0.94 percentage points). With it, the three multislice means are within 0.4 percentage points of the paper.
+So the paper's ±2π results are consistent with a 180° gradient about 17 % stronger than our 95 %-FWHM rule picks. The ±2π mismatch comes from how $g$ is chosen, not from the crosstalk physics.
+
+![n = 2 g scan](figures/sens/n2_g_scan.png)
+
+**(b) Why slice 6 also loses on its $-z$ side** (sequential, $N_S$ = 13, gap 20 %, $g$ = 0.45). The table gives the mean change in $M_z$ over each half of slice 6, caused by each earlier slot:
+
+| slot | slice 6, $+z$ half | slice 6, $-z$ half |
+|---|---|---|
+| 1–4 | −0.000 to −0.004 | −0.000 to −0.003 |
+| 5 (the neighbour) | **−0.214** | **−0.162** |
+| slice 5, 90° only | −0.004 | −0.000 |
+| slice 5, 180° only | −0.210 | −0.160 |
+
+Almost all of the damage comes from slice 5's **180°** pulse.
+At $g$ = 0.45 the 180° slice is about $5/0.45 \approx 11$ mm wide, with broad transitions. It reaches across *all* of slice 6, including its far ($-z$) half, which is 8.5 mm from slice 5's centre.
+So the $-z$ loss comes from the wide refocusing pulse of the previous slice, not from slice 7, which hasn't been acquired yet. With ±3π and ±4π the 180° pulse is narrower ($g$ = 0.675 and 0.725), and the damage stays on the $+z$ side.
+
+![n = 2 Mz before slice 6](figures/sens/n2_mz_before_slice6.png)
+
+### ±4π at gap 100 %: values above 100 %
+
+Under A, the per-slice $S/S_0$ reaches **100.47 %**, at the outermost slices (±60 mm).
+This is a **time-discretisation error**, not physics. A single slice at 60 mm gives 100.47 % of the slice at 0 mm with $\Delta t$ = 5 µs, and 100.12 % with $\Delta t$ = 2.5 µs. The error falls by a factor of 3.85 when $\Delta t$ is halved, as expected for an error proportional to $\Delta t^2$.
+At large offsets the RF phase advances quickly, by up to about 0.5 rad per step at 60 mm.
+
+Removing the crushers and spoiler (C) does **not** remove the values above 100 %. It makes them larger: $S/S_0$ swings periodically between 90 % and 106 %, even for slice 1, which comes first.
+Without crushers, the 180° pulse's own FID adds to the echo, and their relative phase depends on the slice position.
 
 ---
 
