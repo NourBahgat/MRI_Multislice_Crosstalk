@@ -76,22 +76,38 @@ def equilibrium(N, P):
     return M
 
 
-def optimise_g180(n, P, frac=FRAC, z=Z_GRID, K=K):
+def optimise_g180(n, P, frac=FRAC, z=Z_GRID, K=K, refine=None, cache=None):
     """Choose the 180 gradient scale g. At g = 1 the refocusing profile is narrower
     than the 90's excitation profile, so the echo slice is too thin. Scan
-    g = 0.30..1.00 and return the largest g whose echo FWHM is still >= frac * f90.
-    Returns (g_opt, gs, echo_fwhms, f90)."""
+    g = 0.30..1.00 (step G_STEP) and return the largest g whose echo FWHM is still
+    >= frac * f90.
+    refine: optional finer step (e.g. 0.005); the interval above the coarse result is
+      then scanned with it, and the largest g that still passes is returned.
+    cache: optional dict {g: echo FWHM} shared between calls (e.g. a scan over frac).
+    Returns (g_opt, gs, echo_fwhms, f90) with gs/echo_fwhms the coarse scan."""
     zt = tile_grid(z, K)
+    cache = {} if cache is None else cache
     Mx = voxel_avg(excite(equilibrium(zt.size, P), zt, n, 0.0, P), K)
     f90 = fwhm(z, np.hypot(Mx[0], Mx[1]))
+
+    def echo_fwhm(g):
+        g = round(float(g), 4)
+        if g not in cache:
+            Me = voxel_avg(spin_echo(equilibrium(zt.size, P), zt, n, 0.0, g, P, K)[0], K)
+            cache[g] = fwhm(z, np.hypot(Me[0], Me[1]))
+        return cache[g]
+
     gs = np.round(np.arange(G_MIN, G_MAX + 1e-9, G_STEP), 3)
-    fws = np.empty(gs.size)
-    for i, g in enumerate(gs):
-        Me = voxel_avg(spin_echo(equilibrium(zt.size, P), zt, n, 0.0, g, P, K)[0], K)
-        fws[i] = fwhm(z, np.hypot(Me[0], Me[1]))
+    fws = np.array([echo_fwhm(g) for g in gs])
     ok = fws >= frac * f90
     g_opt = gs[ok].max() if ok.any() else np.nan
-    return g_opt, gs, fws, f90
+    if refine and ok.any():
+        for g in np.round(np.arange(g_opt + refine, g_opt + G_STEP - 1e-9, refine), 4):
+            if echo_fwhm(g) >= frac * f90:
+                g_opt = float(g)
+            else:
+                break
+    return float(g_opt), gs, fws, f90
 
 
 # ---------------------------------------------------------------- g180 cache

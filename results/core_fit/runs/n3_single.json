@@ -1,0 +1,54 @@
+{
+ "key": "n3_single",
+ "n": 3,
+ "mode": "single",
+ "NS": 1,
+ "gap": null,
+ "g": 0.735,
+ "g_set": "paper_fit",
+ "g180_key": "n3_tau0.00075_thk0.005_dt5e-06_win-none_reph0.5_frac0.95_g0.3:1.0:0.025_z-0.02:0.02:5e-05_K4",
+ "S0": 70.50203764105346,
+ "D0": 10.906506455050963,
+ "baseline_key": "n3_single",
+ "order": [
+  1
+ ],
+ "per_slice": {
+  "1": {
+   "S": 70.50203764105346,
+   "D": 10.906506455050963,
+   "S_pct": 100.0,
+   "z_centre_m": 0.0
+  }
+ },
+ "params": {
+  "P": {
+   "T1": 0.809,
+   "T2": 0.101,
+   "M0": 1.0,
+   "TE": 0.018,
+   "TR": 0.455,
+   "TRmin": 0.035,
+   "thk": 0.005,
+   "tau": 0.00075,
+   "dt": 5e-06
+  },
+  "K": 4,
+  "n_TR": 1,
+  "spoil": true,
+  "window": "none",
+  "rephase_frac": 0.5,
+  "grid": {
+   "z_min_m": -0.075,
+   "z_max_m": 0.075,
+   "dz_m": 5e-05,
+   "nz": 3001
+  }
+ },
+ "git": {
+  "commit": "199cbfa109010d154b066bdd8f63b07af071615a",
+  "dirty": true
+ },
+ "runtime_s": 2.46,
+ "finished": "2026-12-23 20:51:03"
+}

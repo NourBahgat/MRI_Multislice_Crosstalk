@@ -18,7 +18,7 @@ This README is updated after each stage.
 | 5 | Multislice loop: crosstalk between slices | done (first pass) |
 | 6 | Acquisition order: sequential vs interleaved | done (first pass) |
 | 7–10 | Reproducing the paper's Tables 1–4 (33-run sweep, comparison, checks) | done (first pass) |
-| 11a | Sensitivity tests for the dispersion and ±2π mismatches | done |
+| 11a | Sensitivity tests for the dispersion and ±2π mismatches; exact slice-offset RF; one g rule | done |
 
 ---
 
@@ -28,7 +28,7 @@ This README is updated after each stage.
 python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r requirements.txt     # Windows; use .venv/bin/python elsewhere
 
-# tests (61 tests, about 2 minutes; test_core needs the sweep results)
+# tests (73 tests, about 3 minutes; test_core needs the sweep results)
 .venv/Scripts/python.exe -m pytest -v -s tests
 
 # experiments: run from the project root, as modules
@@ -42,6 +42,8 @@ python -m venv .venv
 .venv/Scripts/python.exe -m experiments.core_tables           # reads results only: tables.md and figures/core
 .venv/Scripts/python.exe -m experiments.sens_dispersion       # about 5 minutes, resumable
 .venv/Scripts/python.exe -m experiments.sens_n2               # about 18 minutes, resumable
+.venv/Scripts/python.exe -m experiments.rule_scan             # about 25 minutes, resumable
+.venv/Scripts/python.exe -m experiments.core_sweep --set paper_fit   # NS 13 runs with the paper-fit g
 ```
 
 ```
@@ -603,11 +605,84 @@ At large offsets the RF phase advances quickly, by up to about 0.5 rad per step 
 Removing the crushers and spoiler (C) does **not** remove the values above 100 %. It makes them larger: $S/S_0$ swings periodically between 90 % and 106 %, even for slice 1, which comes first.
 Without crushers, the 180° pulse's own FID adds to the echo, and their relative phase depends on the slice position.
 
+## Stage 11a wrap-up: exact slice-offset RF and one $g$ rule for all pulses
+
+`apply_rf(..., method)` in `src/bloch.py`, `tests/test_rf_frame.py`, `experiments/rule_scan.py`, `experiments/core_sweep.py --set paper_fit`
+
+### Exact slice-offset RF (`method='frame'`, the new default)
+
+The old method (now `method='modulated'`) modulates the RF phase at $\omega_k = -\gamma G z_k$ in the base rotating frame. Far from the centre, the phase advances by a large step each $\Delta t$, which creates the $\Delta t^2$ error found in Stage 11a.
+
+The new method simulates the pulse in a frame that co-rotates with the spins at $z_k$. Let this frame coincide with the base frame at the start of the pulse, $t_0 = -T_p/2$. Then
+
+```math
+\varphi_\text{base}(t) = \varphi_\text{frame}(t) + \omega_k\,(t - t_0).
+```
+
+From this relation:
+- The RF has the constant phase $\phi_0 + \omega_k t_0$ in this frame, so only the real envelope is sampled.
+- A spin at $z$ precesses at $-\gamma G (z - z_k)$, so the field along $z$ is $b_z = \gamma G (z - z_k)$.
+- At the end, one rotation about $z$ adds the phase $\omega_k T_p = -\gamma G z_k T_p$, which is the phase the spins at $z_k$ would have gained in the base frame.
+
+Relaxation commutes with rotations about $z$, so it can be applied in the co-rotating frame.
+
+**Test results:**
+- The frame method at $\Delta t$ = 5 µs agrees with a converged modulated reference to within 3–5e-5, for n = 2, 3, 4 and $z_k$ = 0, 30, 60 mm.
+- The reference has to use 0.25 µs. At 60 mm, the modulated method at 1 µs is itself still off by 6.6e-4, and its error falls about 4× per halving of $\Delta t$.
+- A slice at 60 mm now has $S/S_0$ = 100.0000 %.
+
+**Core sweep re-run with the frame method.** The values change by at most 0.1 percentage point, except at a 100 % gap and for n = 4:
+
+| | before (modulated) | now (frame) | paper |
+|---|---|---|---|
+| ±4π gap 100 % mean, int / seq | 100.06 / 100.03 | 99.87 / 99.85 | 99.70 / 99.68 |
+| ±4π gap 100 % CV, int / seq | 0.23 / 0.20 | 0.11 / 0.05 | 0.21 / 0.20 |
+| ±3π gap 100 % mean, int / seq | 99.81 / 99.78 | 99.87 / 99.85 | 99.91 / 99.89 |
+| ±2π gap 100 % mean, int / seq | 97.80 / 97.20 | 97.62 / 97.01 | 99.51 / 99.43 |
+| ±4π gap 20 % CV, int / seq ($N_S$ 13) | 5.58 / 1.97 | 5.58 / 1.94 | 4.47 / 1.47 |
+
+- The values above 100 % are gone.
+- The ±4π CV at a 20 % gap is unchanged. Its excess over the paper is not a discretisation effect.
+- The first-pass check now passes for all pulses, so 5 of the 7 checks pass (the gap-100 % ±2π check and the dispersion check still fail).
+- The numbers in the Stages 7–10 section above come from the original sweep. The current values are in [results/core/tables.md](results/core/tables.md).
+
+### One $g$ rule for all pulses
+
+The rule picks the largest $g$ whose echo FWHM is at least frac × $f_{90}$. The scan uses a 0.025 step in $g$, refined to 0.005 near the threshold.
+For each value of frac, the nine $N_S$ = 13 means (n = 2, 3, 4 × interleaved gap 20 %, sequential gap 20 %, sequential gap 100 %) are compared with the paper:
+
+| frac | $g_2$ | $g_3$ | $g_4$ | RMS vs paper (pp) |
+|---|---|---|---|---|
+| 0.90 | 0.560 | 0.790 | 0.830 | 1.63 |
+| 0.91 | 0.540 | 0.770 | 0.815 | 1.35 |
+| 0.92 | 0.525 | 0.755 | 0.800 | 1.09 |
+| **0.93** | **0.500** | **0.735** | **0.780** | **1.04** |
+| 0.94 | 0.480 | 0.715 | 0.765 | 1.46 |
+| 0.95 | 0.455 | 0.695 | 0.740 | 2.35 |
+
+The best single rule is **frac = 0.93**. Its $g$ values are stored as `paper_fit_rule` in `results/g180.json`; $g_\text{opt}$ is unchanged.
+No single fraction fits every pulse. ±2π prefers about 0.92, while ±3π and ±4π prefer 0.94–0.95.
+
+**$N_S$ = 13 with the paper-fit $g$** (mean % of $S_0$; the full table is in `tables.md`):
+
+| n | order, gap | default $g$ | paper-fit $g$ | paper |
+|---|---|---|---|---|
+| 2 | int, 20 % | 88.44 | 91.25 | 92.73 |
+| 2 | seq, 20 % | 84.40 | 88.42 | 90.26 |
+| 2 | seq, 100 % | 97.01 | 99.09 | 99.43 |
+| 3 | int, 20 % | 96.70 | 97.20 | 96.91 |
+| 3 | seq, 20 % | 95.83 | 96.48 | 96.10 |
+| 4 | int, 20 % | 95.19 | 97.18 | 95.93 |
+| 4 | seq, 20 % | 93.94 | 96.45 | 94.94 |
+
+With the paper-fit rule, ±2π gets within about 2 percentage points of the paper, but ±3π and ±4π move above the paper's values.
+The default rule fits ±3π and ±4π better. A fit per pulse, such as $g$ = 0.525 for ±2π from Stage 11a, fits better than any single rule.
+
 ---
 
 ## Test summary
 
-`pytest -v -s tests`: **61 passed**.
+`pytest -v -s tests`: **73 passed**.
 - `test_bloch.py`: 7 tests
 - `test_pulses.py`: 14 tests
 - `test_sequence.py`: 18 tests
@@ -615,3 +690,4 @@ Without crushers, the 180° pulse's own FID adds to the echo, and their relative
 - `test_order.py`: 3 tests
 - `test_metrics.py`: 2 tests
 - `test_core.py`: 12 tests
+- `test_rf_frame.py`: 12 tests

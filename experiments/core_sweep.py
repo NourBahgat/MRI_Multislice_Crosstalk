@@ -5,7 +5,9 @@
 First pass (n_TR = 1), spoiler on, K = 4, g = g_opt from results/g180.json.
 Each run is saved to results/core/runs/<key>.json. Runs whose file already exists
 are skipped, so the sweep can be resumed; --force recomputes them.
-Run from the project root: .venv/Scripts/python.exe -m experiments.core_sweep [--force]"""
+--set paper_fit: only the baselines and NS = 13 runs, with g from the "paper_fit_rule"
+entry of results/g180.json, saved under results/core_fit/.
+Run from the project root: .venv/Scripts/python.exe -m experiments.core_sweep [--force] [--set paper_fit]"""
 import argparse
 import json
 import subprocess
@@ -15,11 +17,18 @@ import numpy as np
 
 from src.bloch import P
 from src.results_io import RUNS, PROFILES, ROOT, NS_LIST, MODES, PULSES, run_key
-from src.sequence import K, Z_MULTI, g180_key, g180_settings, load_g_opt, run_multislice
+from src.sequence import K, Z_MULTI, g180_key, g180_settings, load_g_opt, read_g180, run_multislice
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--force", action="store_true", help="recompute runs that already exist")
+ap.add_argument("--set", default="default", choices=("default", "paper_fit"),
+                help="which g values: g_opt (default) or the paper_fit_rule set")
 args = ap.parse_args()
+if args.set == "paper_fit":
+    RUNS, PROFILES = ROOT / "results" / "core_fit" / "runs", ROOT / "results" / "core_fit" / "profiles"
+    G_SET = {n: read_g180()["paper_fit_rule"]["g"][str(n)] for n in PULSES}
+else:
+    G_SET = {n: load_g_opt(n, P) for n in PULSES}
 RUNS.mkdir(parents=True, exist_ok=True)
 PROFILES.mkdir(parents=True, exist_ok=True)
 
@@ -49,7 +58,7 @@ def do_run(n, mode, NS, gap, baseline=None):
     if path.exists() and not args.force:
         print(f"  skip  {key} (exists)", flush=True)
         return json.loads(path.read_text())
-    g = load_g_opt(n, P)
+    g = G_SET[n]
     t0 = time.perf_counter()
     r = run_multislice(1 if mode is None else NS, gap if gap else 0.2, n,
                        mode or "sequential", g, P)
@@ -60,7 +69,7 @@ def do_run(n, mode, NS, gap, baseline=None):
     else:
         S0, D0 = baseline["S0"], baseline["D0"]
     data = dict(key=key, n=n, mode=mode or "single", NS=1 if mode is None else NS,
-                gap=gap, g=g, g180_key=g180_key(g180_settings(n, P)),
+                gap=gap, g=g, g_set=args.set, g180_key=g180_key(g180_settings(n, P)),
                 S0=S0, D0=D0, baseline_key=run_key(n),
                 order=[int(k) for k in res],
                 per_slice={str(k): dict(S=S, D=D, S_pct=100 * S / S0, z_centre_m=r["centres"][k])
@@ -78,7 +87,8 @@ def do_run(n, mode, NS, gap, baseline=None):
 
 
 plan = [(n, None, 1, None) for n in PULSES]
-plan += [(n, m, NS, 0.2) for n in PULSES for NS in NS_LIST for m in MODES]
+plan += [(n, m, NS, 0.2) for n in PULSES for NS in (NS_LIST if args.set == "default" else (13,))
+         for m in MODES]
 plan += [(n, m, 13, 1.0) for n in PULSES for m in MODES]
 print(f"{len(plan)} runs; git {GIT['commit'][:8]}{' (dirty)' if GIT['dirty'] else ''}", flush=True)
 t_start = time.perf_counter()

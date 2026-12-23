@@ -1,6 +1,7 @@
 """Compare the core sweep with the paper's Tables 1-4. Reads results only, never simulates.
 Writes results/core/tables.md and figures/core/*.png.
 Run from the project root: .venv/Scripts/python.exe -m experiments.core_tables"""
+import json
 import sys
 
 import numpy as np
@@ -81,6 +82,28 @@ for n, mode, NS, gap in rows:
     o, t = ours(n, mode, NS, gap), theirs(n, mode, NS, gap)
     emit(f"| {n} | {mode} | {NS} | {gap:.0%} | {o['D']:.2f} | {o['Dsd']:.2f} | {t['D']:.2f}{mark(t)} | "
          f"{t['Dsd']:.2f} | {o['DD0']:.3f} | {t['DD0']:.3f} | {o['DD0'] - t['DD0']:+.3f} |")
+
+# ---------------------------------------------------------------- paper-fit g set (NS 13)
+FIT_RUNS = ROOT / "results" / "core_fit" / "runs"
+fit_runs = {p.stem: json.loads(p.read_text()) for p in sorted(FIT_RUNS.glob("*.json"))}
+if fit_runs:
+    rule = json.loads((ROOT / "results" / "g180.json").read_text())["paper_fit_rule"]
+    emit("\n## NS = 13: default g vs paper-fit g\n")
+    emit(f"Paper-fit rule: frac = {rule['frac']:.2f} (largest g with echo FWHM ≥ frac × f90, "
+         f"refined to 0.005), g = " + ", ".join(f"n{n} {rule['g'][str(n)]:.3f}" for n in PULSES) +
+         ". Default: frac = 0.95, g = " + ", ".join(f"n{n} {runs[run_key(n)]['g']:.3f}" for n in PULSES) + ".\n")
+    emit("| n | order | gap | mean % default | paper-fit | paper | CV % default | paper-fit | paper | "
+         "D/D0 default | paper-fit | paper |")
+    emit("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    for n in PULSES:
+        for gap in (0.2, 1.0):
+            for mode in MODES:
+                o, t = ours(n, mode, 13, gap), theirs(n, mode, 13, gap)
+                r = fit_runs[run_key(n, mode, 13, gap)]
+                _, S, D = per_slice_arrays(r)
+                fm, fcv, fdd = 100 * S.mean() / r["S0"], 100 * S.std(ddof=1) / S.mean(), D.mean() / r["D0"]
+                emit(f"| {n} | {mode} | {gap:.0%} | {o['mean']:.2f} | {fm:.2f} | {t['mean']:.2f} | "
+                     f"{o['cv']:.2f} | {fcv:.2f} | {t['cv']:.2f} | {o['DD0']:.3f} | {fdd:.3f} | {t['DD0']:.3f} |")
 
 # ---------------------------------------------------------------- summary (guide Table 10.2)
 emit("\n## Summary, NS = 13, gap 20 %\n")
