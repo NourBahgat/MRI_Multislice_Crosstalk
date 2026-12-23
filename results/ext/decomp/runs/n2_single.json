@@ -1,0 +1,41 @@
+{
+ "key": "n2_single",
+ "n": 2,
+ "mode": "single",
+ "neighbour_mode": null,
+ "target": 1,
+ "g": 0.45,
+ "S_target": 72.16504368192948,
+ "D_target": 16.38813013690705,
+ "per_slice": {
+  "1": [
+   72.16504368192948,
+   16.38813013690705
+  ]
+ },
+ "params": {
+  "P": {
+   "T1": 0.809,
+   "T2": 0.101,
+   "M0": 1.0,
+   "TE": 0.018,
+   "TR": 0.455,
+   "TRmin": 0.035,
+   "thk": 0.005,
+   "tau": 0.00075,
+   "dt": 5e-06
+  },
+  "K": 4,
+  "n_TR": 1,
+  "spoil": true,
+  "rf": "frame",
+  "NS": 13,
+  "gap": 0.2
+ },
+ "git": {
+  "commit": "c240415094e24112c0faa992fe2816fc658e5b2e",
+  "dirty": true
+ },
+ "runtime_s": 6.44,
+ "finished": "2026-12-23 22:37:33"
+}

@@ -20,7 +20,8 @@ This README is updated after each stage.
 | 7–10 | Reproducing the paper's Tables 1–4 (33-run sweep, comparison, checks) | done (first pass) |
 | 11a | Sensitivity tests for the dispersion and ±2π mismatches; exact slice-offset RF; one g rule | done |
 | 11b | Extensions: steady state (E5) and T1 sweep (E6) | done |
-| ext | Model-based crosstalk correction with a mismatched model (Part B) | done |
+| ext | Model-based crosstalk correction with a mismatched model (Part B, B-steady) | done |
+| ext | Crosstalk decomposition: neighbours' 90° vs 180° | done |
 
 ---
 
@@ -30,7 +31,7 @@ This README is updated after each stage.
 python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r requirements.txt     # Windows; use .venv/bin/python elsewhere
 
-# tests (78 tests, about 3 minutes; test_core needs the sweep results)
+# tests (83 tests, about 3 minutes; test_core needs the sweep results)
 .venv/Scripts/python.exe -m pytest -v -s tests
 
 # experiments: run from the project root, as modules
@@ -48,7 +49,8 @@ python -m venv .venv
 .venv/Scripts/python.exe -m experiments.core_sweep --set paper_fit   # NS 13 runs with the paper-fit g
 .venv/Scripts/python.exe -m experiments.ext_steady_state      # E5, about 25 minutes, resumable
 .venv/Scripts/python.exe -m experiments.ext_t1_sweep          # E6, about 25 minutes, resumable (--no-steady: first pass only)
-.venv/Scripts/python.exe -m experiments.ext_correction        # about 15 minutes, resumable (--n 2 / --n 3 to split)
+.venv/Scripts/python.exe -m experiments.ext_correction        # about 25 minutes with B-steady, resumable (--n 2 / --n 3 to split Part B)
+.venv/Scripts/python.exe -m experiments.ext_decomposition     # about 12 minutes, resumable (--n N to split)
 ```
 
 ```
@@ -831,11 +833,74 @@ Sorted by bias within each n:
 - **180-gradient mismatch ($g_\text{opt}$ ± 0.05; 0.525 for ±2π):** absorbed only for n = 3 sequential (≤ 0.23 %). Otherwise it is not absorbed, worst for n = 2 interleaved (4.0–5.5 % residual CV, up to 11 % bias), where the wide 180 band dominates the crosstalk.
 - **Ranking:** the shorter ±2π pulse is far more sensitive to model errors than ±3π. For both pulses, sequential order tolerates errors much better than interleaved, because its damage is smaller and spread evenly.
 
+### B-steady: the T1 correction in steady state
+
+This repeats the correction for n = 3 (NS 13, gap 20 %) at $n_\text{TR}$ = 6, using last-TR values.
+The model is T1 = 809 ms, the truth is T1 = 600, 1200 or 2000 ms, and every case (model and truth) has its own steady-state single-slice baseline.
+
+| order | truth | | CV before % | CV after % | bias % | mean % |
+|---|---|---|---|---|---|---|
+| int | T1 600 ms | first pass | 3.39 | 0.352 | 0.69 | 100.32 |
+| int | T1 600 ms | steady TR 6 | 0.79 | 0.068 | 0.38 | 100.35 |
+| int | T1 1200 ms | first pass | 4.10 | 0.364 | 0.70 | 99.67 |
+| int | T1 1200 ms | steady TR 6 | 0.92 | 0.063 | 0.40 | 99.65 |
+| int | T1 2000 ms | first pass | 4.43 | 0.693 | 1.34 | 99.38 |
+| int | T1 2000 ms | steady TR 6 | 0.92 | 0.091 | 0.67 | 99.49 |
+| seq | T1 600 ms | first pass | 1.29 | 0.018 | 0.07 | 100.06 |
+| seq | T1 600 ms | steady TR 6 | 1.27 | 0.038 | 0.22 | 100.20 |
+| seq | T1 1200 ms | first pass | 1.33 | 0.017 | 0.06 | 99.94 |
+| seq | T1 1200 ms | steady TR 6 | 1.33 | 0.037 | 0.24 | 99.80 |
+| seq | T1 2000 ms | first pass | 1.34 | 0.032 | 0.12 | 99.90 |
+| seq | T1 2000 ms | steady TR 6 | 1.32 | 0.069 | 0.34 | 99.76 |
+
+**Verdict.**
+- **Sequential:** T1 errors are still absorbed in steady state (residual CV ≤ 0.07 %). The bias grows from ≤ 0.12 % to ≤ 0.34 %, a nearly uniform offset of the whole set of slices.
+- **Interleaved:** T1 errors are also absorbed in steady state (≤ 0.09 %), even at 2000 ms where they were not in the first pass. In steady state the odd and even classes see the same 245 ms recovery, so a T1 error shifts all slices together instead of one class.
+
+---
+
+## Extension: crosstalk decomposition, 90° vs 180°
+
+`experiments/ext_decomposition.py`; runs in `results/ext/decomp/` (resumable); `tests/test_decomposition.py` (5 tests).
+
+**New switches** (defaults reproduce the saved results exactly):
+- `spin_echo(..., play_90=True, play_180=True)`: a skipped pulse keeps its slice-select gradient and its duration with relaxation (`skip_rf`). The tests check this equals playing the pulse with a 0° flip, to within 1e-9.
+- `run_multislice(..., neighbour_mode='full' | '90only' | '180only', target=k)`: every slice except the target plays only its 90 or only its 180. The target always plays its full sequence.
+- **Targets:** slice 7 in sequential order (6 neighbours played before it); slice 6 in interleaved order (an even slice; neighbours 5 and 7 were played 6 and 5 slots before).
+- **Losses** are measured on the target, in % of the single-slice $S_0$ of the same pulse:
+
+```math
+\text{loss}_x = 100\left(1 - \frac{S_\text{target}^{(x)}}{S_0}\right), \qquad
+\text{180 share} = \frac{\text{loss}_{180}}{\text{loss}_{90} + \text{loss}_{180}}, \qquad
+\text{interaction} = \text{loss}_\text{full} - (\text{loss}_{90} + \text{loss}_{180}).
+```
+
+The 'full' runs match `results/core` exactly.
+
+| n | order (target) | loss_full | loss_90 | loss_180 | 180 share | interaction |
+|---|---|---|---|---|---|---|
+| 2 | int (6) | 24.728 | 0.297 | 24.962 | 98.8 % | −0.531 |
+| 2 | seq (7) | 16.945 | 0.192 | 17.111 | 98.9 % | −0.357 |
+| 3 | int (6) | 7.072 | 0.113 | 6.994 | 98.4 % | −0.035 |
+| 3 | seq (7) | 4.531 | 0.074 | 4.478 | 98.4 % | −0.021 |
+| 4 | int (6) | 10.345 | 0.120 | 10.283 | 98.8 % | −0.059 |
+| 4 | seq (7) | 6.579 | 0.079 | 6.535 | 98.8 % | −0.035 |
+
+![decomposition](figures/ext/decomposition.png)
+![Mz before the target](figures/ext/decomposition_mz_n3_seq.png)
+
+- **The 180s cause almost all of the crosstalk (98–99 %).**
+  - The neighbours' 90s are designed for the nominal slice width and fall off sharply. Their sidelobes cost the target only 0.07–0.3 %.
+  - The 180 is played with $g < 1$, so its band is wider than the slice. The edge of the neighbour's band reaches into the target and inverts or tips part of its Mz.
+  - The Mz plot (n = 3, sequential, just before slice 7) shows the dip at the target's +z edge, next to slice 6. It is the same with 180-only neighbours as with the full sequence; with 90-only neighbours Mz stays near 1 inside the target.
+- **Interaction.** The two parts add up almost exactly. The small negative interaction (up to −0.5 pp for ±2π) means a little double counting: Mz that a 90 sidelobe has already tipped cannot also be inverted by the 180.
+- **Consequence.** The sensitivity to $g$ in the correction study and the strong n-dependence of the crosstalk both follow from this: the crosstalk is almost entirely a property of the 180's slice profile.
+
 ---
 
 ## Test summary
 
-`pytest -v -s tests`: **78 passed**.
+`pytest -v -s tests`: **83 passed**.
 - `test_bloch.py`: 7 tests
 - `test_pulses.py`: 14 tests
 - `test_sequence.py`: 18 tests
@@ -845,3 +910,4 @@ Sorted by bias within each n:
 - `test_core.py`: 12 tests
 - `test_rf_frame.py`: 12 tests
 - `test_b1_scale.py`: 5 tests
+- `test_decomposition.py`: 5 tests

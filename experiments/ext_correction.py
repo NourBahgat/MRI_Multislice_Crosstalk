@@ -14,6 +14,9 @@ Metrics per case: CV of S_true (before) and of S_corr (after);
   bias = max_k |S_k,corr / S0_true - 1| (%); mean S_corr / S0_true (%).
 Runs saved to results/ext/correction/runs (resumable; --force recomputes).
 --n 2 or --n 3 runs only that pulse (to run the two in parallel).
+Section B-steady (full call only): n = 3, the same correction in steady state
+(n_TR = 6, last TR), model T1 809 ms, truth T1 600/1200/2000 ms, each with its own
+steady-state single-slice baseline (runs shared with E5/E6 in results/ext/runs).
 Run: .venv/Scripts/python.exe -m experiments.ext_correction [--n N] [--force]"""
 import argparse
 import json
@@ -26,7 +29,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from src.bloch import P
-from src.ext import ROOT
+from src.ext import ROOT, run_ext
 from src.results_io import MODES
 from src.runner import git_state
 from src.sequence import load_g_opt, run_multislice
@@ -138,7 +141,6 @@ for typ, what in (("matched", "Matched model"), ("T1", "T1 mismatch (600-2000 ms
           f"{worst['cv_after']:.2f} % (n={worst['n']} {worst['order']}, {worst['label']}), "
           f"bias at most {wb['bias']:.2f} % (n={wb['n']} {wb['order']}, {wb['label']}); "
           f"absorbed in: {', '.join(absorbed_in) or 'none'}.")
-(OUT / "summary.json").write_text(json.dumps(dict(rows=rows, verdicts=verdicts), indent=1))
 
 # Figure 1: residual CV after correction, grouped by mismatch.
 labels = ["matched", "T1 600", "T1 1200", "T1 2000", "B1 x0.9", "B1 x1.1",
@@ -181,3 +183,39 @@ ax.legend(fontsize=8)
 fig.tight_layout()
 fig.savefig(FIG / "correction_example.png", dpi=150)
 print(f"\nfigures: {FIG / 'correction_residual.png'}, {FIG / 'correction_example.png'}")
+
+
+# ---- Section B-steady: the T1 correction in steady state (n = 3, n_TR = 6, last TR) ----
+# In steady state every slice starts each TR from a partly recovered Mz, and the
+# neighbours' saturation from the previous TR also counts, so the crosstalk factors
+# depend on T1 through more recovery intervals than in the first pass.
+N_SS, NTR = 3, 6
+print("\nB-steady: n = 3, NS 13, gap 20 %, n_TR = 6 (last TR); model T1 809 ms, all in steady state")
+g3 = G_OPT[N_SS]
+ss_run = lambda T1, mode: run_ext(N_SS, mode, 1 if mode is None else NS, None if mode is None else GAP,
+                                  g3, dict(P, T1=T1 / 1000), NTR, args.force)[0]
+last_S = lambda d: np.array([d["per_tr"][-1][str(k)][0] for k in range(1, NS + 1)])
+m_base = ss_run(809, None)["per_tr"][-1]["1"][0]
+steady = []
+for T1 in (600, 1200, 2000):
+    S0_true = ss_run(T1, None)["per_tr"][-1]["1"][0]
+    for m in MODES:
+        r_model = last_S(ss_run(809, m)) / m_base
+        S_true = last_S(ss_run(T1, m))
+        rel = S_true / r_model / S0_true
+        steady.append(dict(n=N_SS, order=m, key=f"T1_{T1}", label=f"T1 {T1} ms",
+                           cv_before=float(cv(S_true)), cv_after=float(cv(S_true / r_model)),
+                           bias=float(100 * np.max(np.abs(rel - 1))), mean=float(100 * rel.mean())))
+print(f"{'order':<11} {'truth':<11} {'':<12} {'CV before':>9}    {'CV after':>8} {'bias %':>7} {'mean %':>7}")
+for m in MODES:
+    for T1 in (600, 1200, 2000):
+        for lab, src in (("first pass", rows), ("steady TR 6", steady)):
+            r = next(r for r in src if r["n"] == N_SS and r["order"] == m and r["key"] == f"T1_{T1}")
+            print(f"{m:<11} {f'T1 {T1} ms':<11} {lab:<12} {r['cv_before']:9.2f} -> {r['cv_after']:8.3f}"
+                  f" {r['bias']:7.2f} {r['mean']:7.2f}")
+ss_ok = {m: max(r["cv_after"] for r in steady if r["order"] == m) for m in MODES}
+for m in MODES:
+    print(f"- {m}: residual CV in steady state at most {ss_ok[m]:.3f} % -> "
+          f"{'T1 errors still ABSORBED' if ss_ok[m] < 0.5 else 'T1 errors NOT absorbed'} (< 0.5 %).")
+(OUT / "summary.json").write_text(json.dumps(dict(rows=rows, verdicts=verdicts, steady=steady,
+                                                  steady_max_cv_after=ss_ok), indent=1))
