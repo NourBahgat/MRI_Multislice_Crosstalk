@@ -2,18 +2,25 @@
 import numpy as np
 
 GBAR = 42.577e6                       # gamma / (2 pi), Hz/T
+WINDOWS = ("none", "hamming")
 
 
 def sinc_pulse(n, tau, dt, window="none"):
     """Sinc envelope with n zero crossings on each side of the centre, lobe width tau.
     Its Fourier transform is close to a rect of width 1/tau Hz, so in the small-tip
     regime it excites a nearly rectangular band of frequencies. Duration Tp = 2*n*tau.
-    Samples sit at interval midpoints: t_j = (j + 0.5)*dt - Tp/2."""
-    if window != "none":
-        raise NotImplementedError(f"window {window!r} (only 'none' so far)")
+    Samples sit at interval midpoints: t_j = (j + 0.5)*dt - Tp/2.
+    window: 'none' cuts the sinc off abruptly at +-Tp/2. 'hamming' multiplies it by
+    0.54 + 0.46*cos(2*pi*t/Tp), which goes smoothly from 1 at the centre to 0.08 at the
+    ends: lower sidelobes, but wider transition bands (slice edges)."""
+    if window not in WINDOWS:
+        raise ValueError(f"window {window!r}, expected one of {WINDOWS}")
     Tp = 2 * n * tau
     t = (np.arange(int(round(Tp / dt))) + 0.5) * dt - Tp / 2
-    return t, np.sinc(t / tau)        # np.sinc(x) = sin(pi x) / (pi x)
+    a = np.sinc(t / tau)              # np.sinc(x) = sin(pi x) / (pi x)
+    if window == "hamming":
+        a = a * (0.54 + 0.46 * np.cos(2 * np.pi * t / Tp))
+    return t, a
 
 
 def g90(P):

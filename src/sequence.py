@@ -47,11 +47,12 @@ def skip_rf(M, zt, G, Tp, P):
     return relax(grad_lobe(M, zt, G * Tp), Tp, P)
 
 
-def excite(M, zt, n, zk, P, rephase_frac=0.5, b1_scale=1.0, play=True):
+def excite(M, zt, n, zk, P, rephase_frac=0.5, b1_scale=1.0, play=True, window="none"):
     """90 deg about y (phase 90) with G90, then the rephasing lobe.
     b1_scale: transmit-field error; the actual flip is b1_scale * 90 deg.
-    play=False: no RF (skip_rf), the gradients and the time remain."""
-    shape, G = sinc_pulse(n, P['tau'], P['dt']), g90(P)
+    play=False: no RF (skip_rf), the gradients and the time remain.
+    window: RF envelope window, see pulses.sinc_pulse."""
+    shape, G = sinc_pulse(n, P['tau'], P['dt'], window), g90(P)
     Tp = 2 * n * P['tau']
     if play:
         M = apply_rf(M, zt, shape, 90 * b1_scale, 90, G, zk, P)
@@ -61,7 +62,7 @@ def excite(M, zt, n, zk, P, rephase_frac=0.5, b1_scale=1.0, play=True):
 
 
 def spin_echo(M, zt, n, zk, g, P, K=K, rephase_frac=0.5, b1_scale=1.0,
-              play_90=True, play_180=True):
+              play_90=True, play_180=True, window="none"):
     """One TR of a spin echo. Times are measured from the centre of the 90:
       90 (-Tp/2..Tp/2) | rephase | relax to the 180 start | crush |
       180 about x with g*G90 (TE/2 +- Tp/2) | crush | relax to TE -> echo |
@@ -71,13 +72,14 @@ def spin_echo(M, zt, n, zk, g, P, K=K, rephase_frac=0.5, b1_scale=1.0,
     b1_scale: transmit-field (B1+) error. B1 scales every pulse's amplitude, so both
     flip angles scale with it: 90 -> b1_scale*90, 180 -> b1_scale*180.
     play_90, play_180: False skips that pulse's RF (its gradient lobes and its time,
-    with relaxation, remain); used to split the crosstalk into 90 and 180 parts."""
+    with relaxation, remain); used to split the crosstalk into 90 and 180 parts.
+    window: RF envelope window of both pulses, see pulses.sinc_pulse."""
     Tp = 2 * n * P['tau']
     assert P['TE'] / 2 - Tp >= 0, "pulses overlap: TE/2 < Tp"
     assert P['TRmin'] - P['TE'] - Tp / 2 >= 0, "TRmin too short"
     nz = M.shape[1] // K
-    shape, G = sinc_pulse(n, P['tau'], P['dt']), g90(P)
-    M = excite(M, zt, n, zk, P, rephase_frac, b1_scale, play_90)
+    shape, G = sinc_pulse(n, P['tau'], P['dt'], window), g90(P)
+    M = excite(M, zt, n, zk, P, rephase_frac, b1_scale, play_90, window)
     M = relax(M, P['TE'] / 2 - Tp, P)
     M = crush(M, nz, K)
     if play_180:
@@ -96,7 +98,7 @@ def equilibrium(N, P):
     return M
 
 
-def optimise_g180(n, P, frac=FRAC, z=Z_GRID, K=K, refine=None, cache=None):
+def optimise_g180(n, P, frac=FRAC, z=Z_GRID, K=K, refine=None, cache=None, window="none"):
     """Choose the 180 gradient scale g. At g = 1 the refocusing profile is narrower
     than the 90's excitation profile, so the echo slice is too thin. Scan
     g = 0.30..1.00 (step G_STEP) and return the largest g whose echo FWHM is still
@@ -107,13 +109,13 @@ def optimise_g180(n, P, frac=FRAC, z=Z_GRID, K=K, refine=None, cache=None):
     Returns (g_opt, gs, echo_fwhms, f90) with gs/echo_fwhms the coarse scan."""
     zt = tile_grid(z, K)
     cache = {} if cache is None else cache
-    Mx = voxel_avg(excite(equilibrium(zt.size, P), zt, n, 0.0, P), K)
+    Mx = voxel_avg(excite(equilibrium(zt.size, P), zt, n, 0.0, P, window=window), K)
     f90 = fwhm(z, np.hypot(Mx[0], Mx[1]))
 
     def echo_fwhm(g):
         g = round(float(g), 4)
         if g not in cache:
-            Me = voxel_avg(spin_echo(equilibrium(zt.size, P), zt, n, 0.0, g, P, K)[0], K)
+            Me = voxel_avg(spin_echo(equilibrium(zt.size, P), zt, n, 0.0, g, P, K, window=window)[0], K)
             cache[g] = fwhm(z, np.hypot(Me[0], Me[1]))
         return cache[g]
 
@@ -207,7 +209,7 @@ def order(NS, mode):
 def run_multislice(NS, gap, n, mode, g, P, K=K, spoil=True, n_TR=1,
                    reset_each_slice=False, snapshot_before=False, z=Z_MULTI,
                    rephase_frac=0.5, region="nominal", b1_scale=1.0,
-                   neighbour_mode="full", target=None):
+                   neighbour_mode="full", target=None, window="none"):
     """Multislice spin echo: one magnetisation state M for the whole object, so every
     slice's 90 and 180 also act on the neighbouring slices (their sidelobes and the
     180's wide refocusing band). That partially saturates or inverts the neighbours'
@@ -222,6 +224,7 @@ def run_multislice(NS, gap, n, mode, g, P, K=K, spoil=True, n_TR=1,
     except `target` plays only its 90 (no 180 RF); with '180only' only its 180. The
     target slice always plays its full sequence. Splits the crosstalk on the target
     into the part caused by the neighbours' 90s and the part caused by their 180s.
+    window: RF envelope window of every pulse, see pulses.sinc_pulse.
     Returns dict: per_tr = [{k: (S, D)} for each TR]; for the last TR: mz_before
     {k: voxel-averaged Mz before slice k} (if snapshot_before), profiles
     {k: echo |Mxy(z)|} and echoes {k: voxel-averaged echo M (3 x Nz)}; z; centres;
@@ -243,7 +246,8 @@ def run_multislice(NS, gap, n, mode, g, P, K=K, spoil=True, n_TR=1,
             full = neighbour_mode == "full" or k == target
             M_echo, M = spin_echo(M, zt, n, centres[k], g, P, K, rephase_frac, b1_scale,
                                   play_90=full or neighbour_mode == "90only",
-                                  play_180=full or neighbour_mode == "180only")
+                                  play_180=full or neighbour_mode == "180only",
+                                  window=window)
             Me = voxel_avg(M_echo, K)
             res[k] = slice_metrics(Me, z, centres[k], P['thk'], region)
             if last:
