@@ -26,7 +26,8 @@ from matplotlib.colors import LinearSegmentedColormap
 from src.bloch import P
 from src.ext import EXT, ROOT
 from src.metrics import summarise
-from src.phantom import NAMES, STRIPES, TISSUES, column, display_image, part_a_columns
+from src.phantom import (B1_LEVELS, NAMES, STRIPES, TISSUES, b1_profile, column, display_image,
+                         part_a_columns, part_b_columns)
 from src.results_io import MODES
 from src.runner import git_state
 from src.sequence import K, Z_MULTI, g180_key, g180_settings, load_g_opt, run_multislice
@@ -38,20 +39,28 @@ N, NS, GAP, N_TR = 3, 13, 0.2, 20
 G = load_g_opt(N, P)                    # a property of the pulse, the same for every tissue
 
 
-def col_key(mode, col, n_TR=N_TR):
+def n_tr(col):
+    """TRs simulated for a column. CSF needs 20 to settle; gray and white matter have
+    settled by TR 6 (Part A), so their Part B columns stop there."""
+    return N_TR if col["tissue"] == "CSF" or col["b1_scale"] == 1.0 else 6
+
+
+def col_key(mode, col):
     """e.g. 'n3_interleaved_NS13_gap20_nTR20_CSF_b1_1.0000' ('n3_single_...' = baseline)."""
     head = f"n{N}_single" if mode is None else f"n{N}_{mode}_NS{NS}_gap{round(GAP * 100)}"
-    return f"{head}_nTR{n_TR}_{col['tissue']}_b1_{col['b1_scale']:.4f}"
+    return f"{head}_nTR{n_tr(col)}_{col['tissue']}_b1_{col['b1_scale']:.4f}"
 
 
-def run_chunk(mode, columns, n_TR=N_TR):
-    """Simulate a few columns in one call and save one file per column."""
+def run_chunk(mode, columns):
+    """Simulate a few columns (same tissue and n_TR) in one call; one file per column."""
+    n_TR = n_tr(columns[0])
+    assert all(n_tr(c) == n_TR for c in columns)
     t0 = time.perf_counter()
     r = run_multislice(1 if mode is None else NS, GAP, N, mode or "sequential", G, P,
                        n_TR=n_TR, columns=columns)
     runtime = time.perf_counter() - t0
     for col, res in zip(columns, r["columns"]):
-        key = col_key(mode, col, n_TR)
+        key = col_key(mode, col)
         data = dict(key=key, n=N, mode=mode or "single", NS=1 if mode is None else NS, gap=GAP, g=G,
                     g180_key=g180_key(g180_settings(N, P)), n_TR=n_TR, column=col,
                     tissue_source=TISSUES[col["tissue"]],
@@ -66,16 +75,23 @@ def run_chunk(mode, columns, n_TR=N_TR):
         tmp = RUNS / f"{key}.tmp"
         tmp.write_text(json.dumps(data, indent=1))
         tmp.replace(RUNS / f"{key}.json")
-    return [col_key(mode, c, n_TR) for c in columns], runtime
+    return [col_key(mode, c) for c in columns], runtime
 
 
-def run_all(columns, chunk, workers, force=False):
-    """Run every missing (order or baseline, column); chunk columns share one call."""
+def run_all(columns, workers, force=False):
+    """Run every missing (order or baseline, column). A few columns of one tissue share a
+    call: 2 for the long CSF runs, 3 otherwise (larger stacks are slower per column)."""
     RUNS.mkdir(parents=True, exist_ok=True)
     jobs = []
     for mode in (*MODES, None):
         todo = [c for c in columns if force or not (RUNS / f"{col_key(mode, c)}.json").exists()]
-        jobs += [(mode, todo[i:i + chunk]) for i in range(0, len(todo), chunk)]
+        groups = {}
+        for c in todo:
+            groups.setdefault((c["tissue"], n_tr(c)), []).append(c)
+        for (_, trs), cs in groups.items():
+            size = 2 if trs == N_TR else 3
+            jobs += [(mode, cs[i:i + size]) for i in range(0, len(cs), size)]
+    jobs.sort(key=lambda j: -(j[0] is not None) * n_tr(j[1][0]) * len(j[1]))     # longest first
     print(f"{len(jobs)} simulations to run", flush=True)
     if jobs:
         with ProcessPoolExecutor(workers) as ex:
@@ -234,10 +250,10 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
     ap.add_argument("--force", action="store_true")
-    ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--workers", type=int, default=8)
     args = ap.parse_args()
     t0 = time.perf_counter()
-    run_all(part_a_columns(), 1, args.workers, args.force)
+    run_all(part_a_columns() + [c for c in part_b_columns() if c["b1_scale"] != 1.0], args.workers, args.force)
     print(f"runtime this call: {time.perf_counter() - t0:.0f} s")
     rows = [analyse(m, c, tr) for tr in PASSES for m in MODES for c in part_a_columns()]
     write_summary(rows)

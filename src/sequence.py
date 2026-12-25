@@ -197,8 +197,11 @@ def stack_columns(columns, z, K, P):
     columns: list of dicts with T1, T2 (s) and optionally b1_scale (default 1).
     Layout along the isochromat axis: K crusher copies, each holding every column's full
     z-grid (copy > column > z). Crusher copy j is then still block j, as for one column,
-    so crush and voxel_avg work unchanged. Returns (zt, P with T1/T2 arrays, b1 array)."""
+    so crush and voxel_avg work unchanged. Returns (zt, P with T1 and T2, b1_scale); a quantity
+    that is equal in all columns stays a scalar."""
     def per_iso(values):
+        if len(set(values)) == 1:       # same everywhere: a scalar is enough, and faster
+            return float(values[0])
         return np.tile(np.repeat(np.asarray(values, float), len(z)), K)
     zt = tile_grid(np.tile(z, len(columns)), K)
     Pc = dict(P, T1=per_iso([c["T1"] for c in columns]), T2=per_iso([c["T2"] for c in columns]))
