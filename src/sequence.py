@@ -49,13 +49,14 @@ def skip_rf(M, zt, G, Tp, P):
 
 def excite(M, zt, n, zk, P, rephase_frac=0.5, b1_scale=1.0, play=True, window="none"):
     """90 deg about y (phase 90) with G90, then the rephasing lobe.
-    b1_scale: transmit-field error; the actual flip is b1_scale * 90 deg.
+    b1_scale: transmit-field error; the actual flip is b1_scale * 90 deg
+    (scalar, or one value per isochromat).
     play=False: no RF (skip_rf), the gradients and the time remain.
     window: RF envelope window, see pulses.sinc_pulse."""
     shape, G = sinc_pulse(n, P['tau'], P['dt'], window), g90(P)
     Tp = 2 * n * P['tau']
     if play:
-        M = apply_rf(M, zt, shape, 90 * b1_scale, 90, G, zk, P)
+        M = apply_rf(M, zt, shape, 90, 90, G, zk, P, b1_scale=b1_scale)
     else:
         M = skip_rf(M, zt, G, Tp, P)
     return grad_lobe(M, zt, -rephase_frac * G * Tp)
@@ -70,7 +71,7 @@ def spin_echo(M, zt, n, zk, g, P, K=K, rephase_frac=0.5, b1_scale=1.0,
     The 180's own gradient is symmetric about its centre, so it refocuses itself.
     g < 1 widens the 180 slice (thickness is proportional to 1/gradient).
     b1_scale: transmit-field (B1+) error. B1 scales every pulse's amplitude, so both
-    flip angles scale with it: 90 -> b1_scale*90, 180 -> b1_scale*180.
+    flip angles scale with it: 90 -> b1_scale*90, 180 -> b1_scale*180 (scalar or array).
     play_90, play_180: False skips that pulse's RF (its gradient lobes and its time,
     with relaxation, remain); used to split the crosstalk into 90 and 180 parts.
     window: RF envelope window of both pulses, see pulses.sinc_pulse."""
@@ -83,7 +84,7 @@ def spin_echo(M, zt, n, zk, g, P, K=K, rephase_frac=0.5, b1_scale=1.0,
     M = relax(M, P['TE'] / 2 - Tp, P)
     M = crush(M, nz, K)
     if play_180:
-        M = apply_rf(M, zt, shape, 180 * b1_scale, 0, g * G, zk, P)
+        M = apply_rf(M, zt, shape, 180, 0, g * G, zk, P, b1_scale=b1_scale)
     else:
         M = skip_rf(M, zt, g * G, Tp, P)
     M = crush(M, nz, K)
@@ -191,6 +192,19 @@ def save_g180_entry(n, P, g_opt, gs, fws, f90, path=G180_PATH, **kw):
 
 
 # ---------------------------------------------------------------- multislice
+def stack_columns(columns, z, K, P):
+    """Per-isochromat arrays for independent columns simulated in one call.
+    columns: list of dicts with T1, T2 (s) and optionally b1_scale (default 1).
+    Layout along the isochromat axis: K crusher copies, each holding every column's full
+    z-grid (copy > column > z). Crusher copy j is then still block j, as for one column,
+    so crush and voxel_avg work unchanged. Returns (zt, P with T1/T2 arrays, b1 array)."""
+    def per_iso(values):
+        return np.tile(np.repeat(np.asarray(values, float), len(z)), K)
+    zt = tile_grid(np.tile(z, len(columns)), K)
+    Pc = dict(P, T1=per_iso([c["T1"] for c in columns]), T2=per_iso([c["T2"] for c in columns]))
+    return zt, Pc, per_iso([c.get("b1_scale", 1.0) for c in columns])
+
+
 def slice_centres(NS, gap, thk):
     """Slice centres (m), slice 1 at +z. Centre spacing = thk*(1 + gap); gap is the
     fraction of thk left empty between neighbouring slices."""
@@ -209,7 +223,8 @@ def order(NS, mode):
 def run_multislice(NS, gap, n, mode, g, P, K=K, spoil=True, n_TR=1,
                    reset_each_slice=False, snapshot_before=False, z=Z_MULTI,
                    rephase_frac=0.5, region="nominal", b1_scale=1.0,
-                   neighbour_mode="full", target=None, window="none"):
+                   neighbour_mode="full", target=None, window="none",
+                   columns=None):
     """Multislice spin echo: one magnetisation state M for the whole object, so every
     slice's 90 and 180 also act on the neighbouring slices (their sidelobes and the
     180's wide refocusing band). That partially saturates or inverts the neighbours'
@@ -225,39 +240,58 @@ def run_multislice(NS, gap, n, mode, g, P, K=K, spoil=True, n_TR=1,
     target slice always plays its full sequence. Splits the crosstalk on the target
     into the part caused by the neighbours' 90s and the part caused by their 180s.
     window: RF envelope window of every pulse, see pulses.sinc_pulse.
+    columns: None (default: one column with P's tissue and b1_scale), or a list of dicts
+    {tissue, T1, T2, b1_scale}: independent columns side by side (a phantom), all seeing
+    the same pulses. T1, T2 and b1_scale then come from the columns, not from P / b1_scale.
     Returns dict: per_tr = [{k: (S, D)} for each TR]; for the last TR: mz_before
     {k: voxel-averaged Mz before slice k} (if snapshot_before), profiles
     {k: echo |Mxy(z)|} and echoes {k: voxel-averaged echo M (3 x Nz)}; z; centres;
-    M = the final state."""
-    zt = tile_grid(z, K)
+    M = the final state.
+    With columns: dict(columns, z, centres, M), where columns[c] = the column's own dict
+    (tissue, T1, ...) plus its per_tr, mz_before, profiles and echoes in the format above."""
+    if columns is None:
+        ncol, zt = 1, tile_grid(z, K)
+    else:
+        assert len(columns) > 0, "columns is empty"
+        assert np.ndim(b1_scale) == 0 and b1_scale == 1.0, "set b1_scale in each column"
+        ncol = len(columns)
+        zt, P, b1_scale = stack_columns(columns, z, K, P)
     centres = slice_centres(NS, gap, P['thk'])
     t_rest = P['TR'] - NS * P['TRmin']
     assert t_rest >= -1e-12, "NS * TRmin exceeds TR"
     assert neighbour_mode in ("full", "90only", "180only")
     assert neighbour_mode == "full" or target in centres, "neighbour_mode needs a target slice"
     M = equilibrium(zt.size, P)
-    per_tr, mz_before, profiles, echoes = [], {}, {}, {}
+    out = [dict(per_tr=[], mz_before={}, profiles={}, echoes={}) for _ in range(ncol)]
+
+    def split(M):
+        """Voxel-averaged M of each column: list of 3 x Nz."""
+        A = voxel_avg(M, K).reshape(3, ncol, -1)
+        return [A[:, c] for c in range(ncol)]
+
     for tr in range(n_TR):
         last = tr == n_TR - 1
-        res = {}
+        for o in out:
+            o["per_tr"].append({})
         for k in order(NS, mode):
             if snapshot_before and last:
-                mz_before[k] = voxel_avg(M, K)[2].copy()
+                for o, Mv in zip(out, split(M)):
+                    o["mz_before"][k] = Mv[2].copy()
             full = neighbour_mode == "full" or k == target
             M_echo, M = spin_echo(M, zt, n, centres[k], g, P, K, rephase_frac, b1_scale,
                                   play_90=full or neighbour_mode == "90only",
                                   play_180=full or neighbour_mode == "180only",
                                   window=window)
-            Me = voxel_avg(M_echo, K)
-            res[k] = slice_metrics(Me, z, centres[k], P['thk'], region)
-            if last:
-                profiles[k] = np.hypot(Me[0], Me[1])
-                echoes[k] = Me
+            for o, Me in zip(out, split(M_echo)):
+                o["per_tr"][-1][k] = slice_metrics(Me, z, centres[k], P['thk'], region)
+                if last:
+                    o["profiles"][k] = np.hypot(Me[0], Me[1])
+                    o["echoes"][k] = Me
             if spoil:
                 M[0:2] = 0.0
             if reset_each_slice:
                 M = equilibrium(zt.size, P)
-        per_tr.append(res)
         M = relax(M, max(t_rest, 0.0), P)
-    return dict(per_tr=per_tr, mz_before=mz_before, profiles=profiles, echoes=echoes,
-                z=z, centres=centres, M=M)
+    if columns is None:
+        return dict(**out[0], z=z, centres=centres, M=M)
+    return dict(columns=[dict(col, **o) for col, o in zip(columns, out)], z=z, centres=centres, M=M)

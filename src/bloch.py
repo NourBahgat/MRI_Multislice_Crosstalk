@@ -33,7 +33,8 @@ def rotate(M, bx, by, bz, dt):
 
 def relax(M, t, P):
     """Exact relaxation over duration t (no fields): the transverse part decays
-    with T2, and Mz recovers toward M0 with T1."""
+    with T2, and Mz recovers toward M0 with T1.
+    P['T1'] and P['T2'] are scalars or length-N arrays (one tissue value per isochromat)."""
     E1, E2 = np.exp(-t / P['T1']), np.exp(-t / P['T2'])
     out = M.copy()
     out[0:2] *= E2
@@ -60,13 +61,16 @@ def hard_pulse(M, axis, angle_deg):
     return rotate(M, b[0], b[1], b[2], 1.0)
 
 
-def apply_rf(M, z, shape, flip_deg, phase_deg, G, zk, P, method="frame"):
+def apply_rf(M, z, shape, flip_deg, phase_deg, G, zk, P, method="frame", b1_scale=1.0):
     """Shaped RF pulse played with slice-select gradient G (T/m), at spin positions z (m).
     shape = (t, a) from pulses.sinc_pulse, sampled with step P['dt'] (midpoints t_j).
     - Amplitude: a small-angle rotation adds gamma*B1*dt, so the on-resonance flip
       angle is gammaB1max * sum(a) * dt. Solve for gammaB1max.
     - Slice position: a spin at z precesses at -GAMMA*G*z (left-handed). The RF must
       follow the spins at zk, i.e. carry the phase wk*t with wk = -GAMMA*G*zk.
+    - b1_scale: transmit-field error, a scalar or a length-N array (one per isochromat).
+      It multiplies the RF amplitude after the calibration above, so the on-resonance
+      flip angle becomes b1_scale * flip_deg.
     - phase_deg sets the B1 axis in the transverse plane (0 = +x, 90 = +y).
 
     method='modulated': B1 phase modulated at wk in the base rotating frame; each step
@@ -100,7 +104,7 @@ def apply_rf(M, z, shape, flip_deg, phase_deg, G, zk, P, method="frame"):
     else:
         raise ValueError(method)
     for j in range(len(t)):
-        M = rotate(M, b1[j].real, b1[j].imag, bz, dt)
+        M = rotate(M, b1[j].real * b1_scale, b1[j].imag * b1_scale, bz, dt)
         M = relax(M, dt, P)
     if method == "frame":
         # add phase wk*Tp; a left-handed z-rotation by angle x changes the phase by -x
