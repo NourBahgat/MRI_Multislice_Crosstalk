@@ -7,22 +7,33 @@ Each column has its own single-slice baseline S0 (same tissue, B1 and TR number)
 Correction (R3): S_corr = S_k / r_k with r_k = S_k / S0 of the gray-matter, B1 = 1 column
 at the same order and TR, i.e. one shared model for every tissue.
 One file per column in results/ext/phantom/runs (resumable; --force recomputes).
+Outputs: results/ext/phantom/summary.csv, figures P1-P4 and the S0 curve in
+figures/ext/phantom.
 Run: python -m experiments.ext_phantom [--force] [--workers N]"""
 import argparse
+import csv
 import json
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib.colors import LinearSegmentedColormap
+
 from src.bloch import P
-from src.ext import EXT
-from src.phantom import TISSUES, part_a_columns
+from src.ext import EXT, ROOT
+from src.metrics import summarise
+from src.phantom import NAMES, STRIPES, TISSUES, column, display_image, part_a_columns
 from src.results_io import MODES
 from src.runner import git_state
 from src.sequence import K, Z_MULTI, g180_key, g180_settings, load_g_opt, run_multislice
 
 OUT = EXT / "phantom"
 RUNS = OUT / "runs"
+FIG = ROOT / "figures" / "ext" / "phantom"
 N, NS, GAP, N_TR = 3, 13, 0.2, 20
 G = load_g_opt(N, P)                    # a property of the pulse, the same for every tissue
 
@@ -77,6 +88,148 @@ def load(mode, col):
     return json.loads((RUNS / f"{col_key(mode, col)}.json").read_text())
 
 
+# ---------------------------------------------------------------- analysis
+KS = np.arange(1, NS + 1)
+ODD = KS % 2 == 1
+INNER = (KS > 1) & (KS < NS)            # slices with two neighbours
+PASSES = {1: "first pass (TR 1)", 6: "TR 6", 20: "TR 20"}
+
+
+def signals(mode, col, tr):
+    """(S per slice, S0) of one column at TR tr (1-based)."""
+    S = load(mode, col)["per_tr"][tr - 1]
+    return np.array([S[str(k)][0] for k in KS]), load(None, col)["per_tr"][tr - 1]["1"][0]
+
+
+def model_factor(mode, tr):
+    """r_k = S_k / S0 of the shared correction model: gray matter, b1_scale = 1."""
+    S, S0 = signals(mode, column("GM"), tr)
+    return S / S0
+
+
+def cv(x):
+    return 100 * x.std(ddof=1) / x.mean()
+
+
+def analyse(mode, col, tr):
+    """One summary row (all percentages are of the column's own S0 at the same TR)."""
+    S, S0 = signals(mode, col, tr)
+    rel, corr = 100 * S / S0, S / model_factor(mode, tr) / S0
+    m = summarise({k: (s, 0.0) for k, s in zip(KS, S)}, S0)
+    inter = mode == "interleaved"
+    settled = load(None, col)["per_tr"]
+    return dict(part="A", tissue=col["tissue"], T1_ms=1000 * col["T1"], T2_ms=1000 * col["T2"],
+                b1_scale=col["b1_scale"], order=mode, TR_number=tr, S0_abs=S0, mean_S_abs=S.mean(),
+                S0_vs_TR20_pct=100 * S0 / settled[N_TR - 1]["1"][0],
+                mean_pct=m["mean_pct"], cv_pct=m["cv_pct"],
+                odd_pct=m["odd_pct"] if inter else "", even_pct=m["even_pct"] if inter else "",
+                odd_minus_even=rel[ODD].mean() - rel[~ODD].mean() if inter else "",
+                odd_minus_even_inner=rel[ODD & INNER].mean() - rel[~ODD & INNER].mean() if inter else "",
+                range_2_13=np.ptp(rel[1:]),
+                residual_cv_pct=cv(corr), bias_pct=100 * np.abs(corr - 1).max())
+
+
+def write_summary(rows):
+    with open(OUT / "summary.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, rows[0].keys())
+        w.writeheader()
+        w.writerows({k: round(v, 4) if isinstance(v, float) else v for k, v in r.items()} for r in rows)
+
+
+# ---------------------------------------------------------------- figures
+INK, INK2, GRID = "#191919", "#666666", "#e7e7e7"
+COL = {"CSF": "#257de0", "GM": "#f47230", "WM": "#00b894"}
+MARK = {"CSF": "o", "GM": "s", "WM": "^"}
+SEQ = LinearSegmentedColormap.from_list("loss", ["#0e3d7e", "#257de0", "#84b9f3", "#f4f9ff"])
+DIV = LinearSegmentedColormap.from_list("resid", ["#0f4a96", "#6aabf1", "#efefef", "#f6a178", "#b8430c"])
+plt.rcParams.update({"font.size": 10, "axes.edgecolor": "#c2c2c2", "axes.labelcolor": INK2,
+                     "xtick.color": INK2, "ytick.color": INK2, "text.color": INK,
+                     "axes.titlecolor": INK, "axes.titlesize": 11})
+W = 20                                  # display columns per stripe
+
+
+def image_panel(ax, values, cmap, lo, hi):
+    img = display_image(values, part_a_columns(), W)
+    im = ax.imshow(img, cmap=cmap, vmin=lo, vmax=hi, aspect="auto", interpolation="nearest",
+                   extent=(0, 3 * W, NS + 0.5, 0.5))
+    for x in (W, 2 * W):
+        ax.axvline(x, color="white", lw=2)
+    ax.set_xticks([W / 2, 3 * W / 2, 5 * W / 2], [NAMES[t] for t in STRIPES])
+    ax.set_yticks(KS)
+    ax.tick_params(length=0)
+    return im
+
+
+def image_figure(name, trs, value, cmap, lo, hi, label, title):
+    fig, axes = plt.subplots(len(trs), 2, figsize=(9.5, 0.6 + 3.7 * len(trs)), squeeze=False,
+                             layout="constrained")
+    for row, tr in zip(axes, trs):
+        for ax, mode in zip(row, MODES):
+            im = image_panel(ax, value(mode, tr), cmap, lo, hi)
+            ax.set_title(f"{mode}, {PASSES[tr]}")
+        row[0].set_ylabel("slice number")
+    fig.colorbar(im, ax=axes, label=label, shrink=0.8)
+    fig.suptitle(title, fontsize=12)
+    fig.savefig(FIG / name, dpi=160)
+    plt.close(fig)
+
+
+def rel_matrix(mode, tr):
+    return np.column_stack([100 * np.divide(*signals(mode, c, tr)) for c in part_a_columns()])
+
+
+def resid_matrix(mode, tr):
+    return rel_matrix(mode, tr) / model_factor(mode, tr)[:, None] - 100
+
+
+def style(ax):
+    ax.grid(color=GRID, lw=0.8)
+    ax.set_axisbelow(True)
+    ax.spines[["top", "right"]].set_visible(False)
+
+
+def figures():
+    FIG.mkdir(parents=True, exist_ok=True)
+    sig = "signal, % of the tissue's own single-slice S0"
+    image_figure("P1_first_pass.png", (1,), rel_matrix, SEQ, 90, 100, sig, "P1. Pseudo-images, first pass")
+    image_figure("P2_steady_state.png", (6, 20), rel_matrix, SEQ, 90, 100, sig,
+                 "P2. Pseudo-images after repeated TRs (CSF has settled only at TR 20)")
+    image_figure("P4_residual.png", (1, 6, 20), resid_matrix, DIV, -2, 2,
+                 "S_corr / S0 - 1 (%)", "P4. Error left after correcting every tissue with the gray-matter model")
+
+    fig, axes = plt.subplots(3, 2, figsize=(10, 9.5), sharex=True, sharey=True, layout="constrained")
+    for row, tr in zip(axes, PASSES):
+        for ax, mode in zip(row, MODES):
+            for t in STRIPES:
+                ax.plot(KS, 100 * np.divide(*signals(mode, column(t), tr)), marker=MARK[t], ms=6, lw=2,
+                        mec="white", mew=0.8, color=COL[t], label=NAMES[t])
+            ax.set_title(f"{mode}, {PASSES[tr]}")
+            ax.set_xticks(KS)
+            style(ax)
+        row[0].set_ylabel("signal (% of own S0)")
+    for ax in axes[-1]:
+        ax.set_xlabel("slice number")
+    axes[0, 1].legend(frameon=False)
+    fig.suptitle("P3. Signal of each slice, by tissue", fontsize=12)
+    fig.savefig(FIG / "P3_per_slice.png", dpi=160)
+    plt.close(fig)
+
+    fig, ax = plt.subplots(figsize=(7.5, 4.2), layout="constrained")
+    trs = np.arange(1, N_TR + 1)
+    for t in STRIPES:
+        y = [r["1"][0] for r in load(None, column(t))["per_tr"]]
+        ax.plot(trs, y, marker=MARK[t], ms=6, lw=2, mec="white", mew=0.8, color=COL[t], label=NAMES[t])
+    ax.axvline(6, color=INK2, lw=1, ls=":")
+    ax.text(6.2, 76, "TR 6", color=INK2)
+    ax.set(xlabel="TR number", ylabel="single-slice signal S0 (absolute units)", ylim=(0, 90))
+    ax.set_xticks(trs)
+    ax.set_title("S0 of each tissue settling over repeated TRs")
+    ax.legend(frameon=False)
+    style(ax)
+    fig.savefig(FIG / "S0_settling.png", dpi=160)
+    plt.close(fig)
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
@@ -86,3 +239,12 @@ if __name__ == "__main__":
     t0 = time.perf_counter()
     run_all(part_a_columns(), 1, args.workers, args.force)
     print(f"runtime this call: {time.perf_counter() - t0:.0f} s")
+    rows = [analyse(m, c, tr) for tr in PASSES for m in MODES for c in part_a_columns()]
+    write_summary(rows)
+    figures()
+    f = lambda v: f"{v:8.3f}" if v != "" else f"{'':>8}"
+    cols = ("S0_abs", "mean_S_abs", "S0_vs_TR20_pct", "mean_pct", "cv_pct", "odd_minus_even",
+            "odd_minus_even_inner", "range_2_13", "residual_cv_pct", "bias_pct")
+    print("TR order tissue | " + " | ".join(cols))
+    for r in rows:
+        print(f"{r['TR_number']:2d} {r['order'][:3]} {r['tissue']:>3} " + " ".join(f(r[c]) for c in cols))
