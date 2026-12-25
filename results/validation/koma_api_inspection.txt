@@ -1,0 +1,52 @@
+KomaMRI version: 0.15.0
+
+Scanner methods:
+# 2 methods for type constructor:
+ [1] Scanner(; limits, gradient, receiver, transmitter)
+     @ C:\Users\dell\.julia\packages\KomaMRIBase\57zBt\src\datatypes\Scanner.jl:35
+ [2] Scanner(limits::HardwareLimits, gradient::G, receiver::RX, transmitter::TX) where {G<:AbstractGradientSystem, RX<:AbstractRFReceiveSystem, TX<:AbstractRFTransmitSystem}
+     @ C:\Users\dell\.julia\packages\KomaMRIBase\57zBt\src\datatypes\Scanner.jl:40
+
+Phantom methods:
+# 5 methods for type constructor:
+ [1] Phantom(; name, x, y, z, ρ, T1, T2, T2s, Δw, Dλ1, Dλ2, Dθ, motion)
+     @ C:\Users\dell\.julia\packages\Parameters\mlriZ\src\Parameters.jl:551
+ [2] Phantom(name, x::AbstractVector{T}, y::AbstractVector{T}, z::AbstractVector{T}, ρ::AbstractVector{T}, T1::AbstractVector{T}, T2::AbstractVector{T}, T2s::AbstractVector{T}, Δw::AbstractVector{T}, Dλ1::AbstractVector{T}, Dλ2::AbstractVector{T}, Dθ::AbstractVector{T}, motion::Union{NoMotion, Motion{T}, MotionList{T}}) where T<:Real
+     @ C:\Users\dell\.julia\packages\Parameters\mlriZ\src\Parameters.jl:531
+ [3] Phantom(pp::Phantom; kws...)
+     @ C:\Users\dell\.julia\packages\Parameters\mlriZ\src\Parameters.jl:575
+ [4] Phantom(pp::Phantom, di::AbstractDict)
+     @ C:\Users\dell\.julia\packages\Parameters\mlriZ\src\Parameters.jl:578
+ [5] Phantom(pp::Phantom, di::Tuple{Symbol, Any}...)
+     @ C:\Users\dell\.julia\packages\Parameters\mlriZ\src\Parameters.jl:579
+
+read_seq methods:
+# 1 method for generic function "read_seq" from KomaMRIFiles:
+ [1] read_seq(filename; verify_signature, apply_rotations, verbose)
+     @ C:\Users\dell\.julia\packages\KomaMRIFiles\bpjWo\src\Sequence\pulseq\ReadPulseq.jl:835
+
+simulate methods:
+# 1 method for generic function "simulate" from KomaMRICore:
+ [1] simulate(obj::Phantom, seq::Sequence, sys::Scanner; sim_params, verbose, callbacks, physio)
+     @ C:\Users\dell\.julia\packages\KomaMRICore\PMbeb\src\simulation\SimulatorCore.jl:346
+
+BlochDict methods:
+# 2 methods for type constructor:
+ [1] BlochDict(save_Mz::Bool)
+     @ C:\Users\dell\.julia\packages\KomaMRICore\PMbeb\src\simulation\SimMethods\BlochDict\BlochDict.jl:4
+ [2] BlochDict(; save_Mz)
+     @ C:\Users\dell\.julia\packages\KomaMRICore\PMbeb\src\simulation\SimMethods\BlochDict\BlochDict.jl:1
+
+Scanner fields:
+(:limits, :gradient, :receiver, :transmitter)
+
+
+Phantom fields:
+(:name, :x, :y, :z, :ρ, :T1, :T2, :T2s, :Δw, :Dλ1, :Dλ2, :Dθ, :motion)
+
+
+BlochDict type:
+DataType
+
+
+KomaMRI API inspection completed.

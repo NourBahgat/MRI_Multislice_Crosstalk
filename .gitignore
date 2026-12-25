@@ -18,13 +18,3 @@ __pycache__/
 *.zip
 *.7z
 *.rar
-
-# Generated validation datasets
-results/validation/python/
-results/validation/koma/
-results/validation/sequences/
-
-# Temporary inspection outputs
-results/validation/SimulatorCore.txt
-results/validation/koma_api_inspection.txt
-results/validation/project_inspection.txt
