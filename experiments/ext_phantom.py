@@ -6,8 +6,11 @@ both orders. Every run lasts N_TR = 20 TRs and every TR is saved, so one run giv
 Each column has its own single-slice baseline S0 (same tissue, B1 and TR number).
 Correction (R3): S_corr = S_k / r_k with r_k = S_k / S0 of the gray-matter, B1 = 1 column
 at the same order and TR, i.e. one shared model for every tissue.
+Part B (run R4): the same three tissues at 9 b1_scale levels, 0.85-1.15 (27 columns), both
+orders, corrected with the same gray-matter, B1 = 1 model. CSF runs 20 TRs, gray and white
+matter 6 (settled by then, see Part A).
 One file per column in results/ext/phantom/runs (resumable; --force recomputes).
-Outputs: results/ext/phantom/summary.csv, figures P1-P4 and the S0 curve in
+Outputs: results/ext/phantom/summary.csv, figures P1-P5, the S0 curve and the residual against B1 in
 figures/ext/phantom.
 Run: python -m experiments.ext_phantom [--force] [--workers N]"""
 import argparse
@@ -127,26 +130,62 @@ def cv(x):
     return 100 * x.std(ddof=1) / x.mean()
 
 
-def analyse(mode, col, tr):
+def analyse(mode, col, tr, part="A"):
     """One summary row (all percentages are of the column's own S0 at the same TR)."""
     S, S0 = signals(mode, col, tr)
     rel, corr = 100 * S / S0, S / model_factor(mode, tr) / S0
     m = summarise({k: (s, 0.0) for k, s in zip(KS, S)}, S0)
     inter = mode == "interleaved"
-    settled = load(None, col)["per_tr"]
-    return dict(part="A", tissue=col["tissue"], T1_ms=1000 * col["T1"], T2_ms=1000 * col["T2"],
+    last = load(None, col)["per_tr"][-1]["1"][0]
+    return dict(part=part, tissue=col["tissue"], T1_ms=1000 * col["T1"], T2_ms=1000 * col["T2"],
                 b1_scale=col["b1_scale"], order=mode, TR_number=tr, S0_abs=S0, mean_S_abs=S.mean(),
-                S0_vs_TR20_pct=100 * S0 / settled[N_TR - 1]["1"][0],
+                S0_vs_last_TR_pct=100 * S0 / last,
                 mean_pct=m["mean_pct"], cv_pct=m["cv_pct"],
                 odd_pct=m["odd_pct"] if inter else "", even_pct=m["even_pct"] if inter else "",
                 odd_minus_even=rel[ODD].mean() - rel[~ODD].mean() if inter else "",
                 odd_minus_even_inner=rel[ODD & INNER].mean() - rel[~ODD & INNER].mean() if inter else "",
                 range_2_13=np.ptp(rel[1:]),
-                residual_cv_pct=cv(corr), bias_pct=100 * np.abs(corr - 1).max())
+                residual_cv_pct=cv(corr), bias_pct=100 * np.abs(corr - 1).max(),
+                residual_mean_pct=100 * (corr.mean() - 1))
 
 
-def write_summary(rows):
-    with open(OUT / "summary.csv", "w", newline="") as f:
+# Part B. "Settled" is TR 6 for gray and white matter and TR 20 for CSF.
+SETTLED = {"CSF": N_TR, "GM": 6, "WM": 6}
+
+
+def pass_tr(tissue, settled):
+    return SETTLED[tissue] if settled else 1
+
+
+def residual(mode, col, settled):
+    """S_corr / S0 - 1 (%) per slice, S0 = the column's own (same tissue and B1)."""
+    tr = pass_tr(col["tissue"], settled)
+    S, S0 = signals(mode, col, tr)
+    return 100 * (S / model_factor(mode, tr) / S0 - 1)
+
+
+def h4_table():
+    """How the residual follows B1: per order, pass, tissue and slice group, the Pearson r
+    over the 9 B1 levels, whether it changes in one direction only, and its size at the ends."""
+    b = np.array(B1_LEVELS)
+    groups = {"all slices": KS > 0, "slice 1": KS == 1, "inner odd": ODD & INNER, "even": ~ODD}
+    rows = []
+    for mode in MODES:
+        for settled in (False, True):
+            for t in STRIPES:
+                R = np.array([residual(mode, column(t, x), settled) for x in b])       # level x slice
+                for name, sel in groups.items():
+                    y = R[:, sel].mean(axis=1)
+                    d = np.diff(y)
+                    rows.append(dict(order=mode, TR_number=pass_tr(t, settled), tissue=t, slices=name,
+                                     pearson_r=float(np.corrcoef(b, y)[0, 1]),
+                                     monotonic=bool(np.all(d < 0) or np.all(d > 0)),
+                                     **{f"b1_{x:g}": float(v) for x, v in zip(b, y)}))
+    return rows
+
+
+def write_csv(name, rows):
+    with open(OUT / name, "w", newline="") as f:
         w = csv.DictWriter(f, rows[0].keys())
         w.writeheader()
         w.writerows({k: round(v, 4) if isinstance(v, float) else v for k, v in r.items()} for r in rows)
@@ -196,6 +235,56 @@ def rel_matrix(mode, tr):
 
 def resid_matrix(mode, tr):
     return rel_matrix(mode, tr) / model_factor(mode, tr)[:, None] - 100
+
+
+def figure_p5():
+    """Residual pseudo-images with the B1 profile above. The B1 ramp spans the whole image,
+    so each stripe sees only its own third of it."""
+    cols, b1 = part_b_columns(), b1_profile(3 * W)
+    x = np.arange(3 * W) + 0.5
+    fig, axes = plt.subplots(4, 2, figsize=(9.5, 9.6), layout="constrained",
+                             gridspec_kw=dict(height_ratios=[1, 3.6, 1, 3.6]))
+    for i, settled in enumerate((False, True)):
+        for j, mode in enumerate(MODES):
+            top, ax = axes[2 * i, j], axes[2 * i + 1, j]
+            top.plot(x, b1, color=INK2, lw=2)
+            top.axhline(1, color="#c2c2c2", lw=1)
+            top.set(xlim=(0, 3 * W), ylim=(0.8, 1.2), xticks=[], yticks=[0.85, 1, 1.15])
+            top.set_title(f"{mode}, {'settled (CSF TR 20, others TR 6)' if settled else 'first pass (TR 1)'}")
+            top.spines[["top", "right"]].set_visible(False)
+            R = np.column_stack([residual(mode, c, settled) for c in cols])
+            im = ax.imshow(display_image(R, cols, W, b1), cmap=DIV, vmin=-6, vmax=6, aspect="auto",
+                           interpolation="nearest", extent=(0, 3 * W, NS + 0.5, 0.5))
+            for e in (W, 2 * W):
+                ax.axvline(e, color="white", lw=2)
+            ax.set_xticks([W / 2, 3 * W / 2, 5 * W / 2], [NAMES[t] for t in STRIPES])
+            ax.set_yticks(KS)
+            ax.tick_params(length=0)
+        axes[2 * i, 0].set_ylabel("B1 scale")
+        axes[2 * i + 1, 0].set_ylabel("slice number")
+    fig.colorbar(im, ax=axes, label="S_corr / S0 - 1 (%)", shrink=0.6)
+    fig.suptitle("P5. Error left after correction when B1 varies across the image", fontsize=12)
+    fig.savefig(FIG / "P5_b1_residual.png", dpi=160)
+    plt.close(fig)
+
+    fig, axes = plt.subplots(2, 2, figsize=(10, 7.4), sharex=True, sharey=True, layout="constrained")
+    for i, settled in enumerate((False, True)):
+        for ax, mode in zip(axes[i], MODES):
+            for t in STRIPES:
+                R = np.array([residual(mode, column(t, b), settled) for b in B1_LEVELS])
+                ax.plot(B1_LEVELS, R[:, 5], marker=MARK[t], ms=6, lw=2, mec="white", mew=0.8,
+                        color=COL[t], label=f"{NAMES[t]}, slice 6")
+                ax.plot(B1_LEVELS, R[:, 6], lw=1.6, ls="--", color=COL[t], label=f"{NAMES[t]}, slice 7")
+            ax.axhline(0, color=INK2, lw=1)
+            ax.set_title(f"{mode}, {'settled (CSF TR 20, others TR 6)' if settled else 'first pass (TR 1)'}")
+            style(ax)
+        axes[i, 0].set_ylabel("error after correction (%)")
+    for ax in axes[1]:
+        ax.set_xlabel("B1 scale (1 = what the model assumes)")
+    axes[0, 0].legend(frameon=False, fontsize=8, ncols=2)
+    fig.suptitle("Error after correction against B1, slices 6 and 7", fontsize=12)
+    fig.savefig(FIG / "P5b_residual_vs_b1.png", dpi=160)
+    plt.close(fig)
 
 
 def style(ax):
@@ -256,11 +345,21 @@ if __name__ == "__main__":
     run_all(part_a_columns() + [c for c in part_b_columns() if c["b1_scale"] != 1.0], args.workers, args.force)
     print(f"runtime this call: {time.perf_counter() - t0:.0f} s")
     rows = [analyse(m, c, tr) for tr in PASSES for m in MODES for c in part_a_columns()]
-    write_summary(rows)
+    rows += [analyse(m, c, pass_tr(c["tissue"], ss), "B")
+             for ss in (False, True) for m in MODES for c in part_b_columns()]
+    write_csv("summary.csv", rows)
+    h4 = h4_table()
+    write_csv("h4_residual_vs_b1.csv", h4)
     figures()
+    figure_p5()
     f = lambda v: f"{v:8.3f}" if v != "" else f"{'':>8}"
-    cols = ("S0_abs", "mean_S_abs", "S0_vs_TR20_pct", "mean_pct", "cv_pct", "odd_minus_even",
-            "odd_minus_even_inner", "range_2_13", "residual_cv_pct", "bias_pct")
-    print("TR order tissue | " + " | ".join(cols))
+    cols = ("S0_abs", "mean_S_abs", "S0_vs_last_TR_pct", "mean_pct", "cv_pct", "odd_minus_even",
+            "odd_minus_even_inner", "range_2_13", "residual_cv_pct", "bias_pct", "residual_mean_pct")
+    print("part TR order tissue b1 | " + " | ".join(cols))
     for r in rows:
-        print(f"{r['TR_number']:2d} {r['order'][:3]} {r['tissue']:>3} " + " ".join(f(r[c]) for c in cols))
+        print(f"{r['part']} {r['TR_number']:2d} {r['order'][:3]} {r['tissue']:>3} {r['b1_scale']:.4f} " + " ".join(f(r[c]) for c in cols))
+    print("H4: residual (%) at each B1 level")
+    for r in h4:
+        print(f"{r['order'][:3]} TR{r['TR_number']:2d} {r['tissue']:>3} {r['slices']:<10} r={r['pearson_r']:+.3f}"
+              f" {'mono' if r['monotonic'] else 'NOT mono':8} "
+              + " ".join(f"{r[f'b1_{x:g}']:+6.2f}" for x in B1_LEVELS))

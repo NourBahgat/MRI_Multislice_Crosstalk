@@ -1,0 +1,94 @@
+{
+ "key": "n3_single_nTR6_GM_b1_0.9250",
+ "n": 3,
+ "mode": "single",
+ "NS": 1,
+ "gap": 0.2,
+ "g": 0.675,
+ "g180_key": "n3_tau0.00075_thk0.005_dt5e-06_win-none_reph0.5_frac0.95_g0.3:1.0:0.025_z-0.02:0.02:5e-05_K4",
+ "n_TR": 6,
+ "column": {
+  "tissue": "GM",
+  "T1": 0.809,
+  "T2": 0.101,
+  "b1_scale": 0.925
+ },
+ "tissue_source": {
+  "T1": 0.809,
+  "T2": 0.101,
+  "source": "Sakai et al. 2006 (the reproduced paper), which cites Partain et al., Magnetic Resonance Imaging, Saunders 1988, p. 1082",
+  "note": "Gray matter at 1 T."
+ },
+ "order": [
+  1
+ ],
+ "per_tr": [
+  {
+   "1": [
+    69.51967427381126,
+    9.17062751006145
+   ]
+  },
+  {
+   "1": [
+    23.424782954707528,
+    9.073943217067848
+   ]
+  },
+  {
+   "1": [
+    29.779740482993578,
+    9.071246212688063
+   ]
+  },
+  {
+   "1": [
+    27.286659653034306,
+    9.14905824087915
+   ]
+  },
+  {
+   "1": [
+    28.026758237327506,
+    9.05899308945843
+   ]
+  },
+  {
+   "1": [
+    27.7344741184449,
+    9.127587482267623
+   ]
+  }
+ ],
+ "params": {
+  "P": {
+   "T1": 0.809,
+   "T2": 0.101,
+   "M0": 1.0,
+   "TE": 0.018,
+   "TR": 0.455,
+   "TRmin": 0.035,
+   "thk": 0.005,
+   "tau": 0.00075,
+   "dt": 5e-06
+  },
+  "K": 4,
+  "spoil": true,
+  "window": "none",
+  "rephase_frac": 0.5,
+  "rf": "frame",
+  "region": "nominal",
+  "grid": {
+   "z_min_m": -0.075,
+   "z_max_m": 0.075,
+   "nz": 3001
+  }
+ },
+ "git": {
+  "commit": "5a9f79c11559aec2968bf9150ce59c1931ba4963",
+  "dirty": false
+ },
+ "columns_in_call": 3,
+ "runtime_s": 13.35,
+ "finished": "2026-12-25 22:04:59"
+}
