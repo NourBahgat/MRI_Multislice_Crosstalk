@@ -7,8 +7,8 @@ Each column has its own single-slice baseline S0 (same tissue, B1 and TR number)
 Correction (R3): S_corr = S_k / r_k with r_k = S_k / S0 of the gray-matter, B1 = 1 column
 at the same order and TR, i.e. one shared model for every tissue.
 Part B (run R4): the same three tissues at 9 b1_scale levels, 0.85-1.15 (27 columns), both
-orders, corrected with the same gray-matter, B1 = 1 model. CSF runs 20 TRs, gray and white
-matter 6 (settled by then, see Part A).
+orders, corrected with the same gray-matter, B1 = 1 model. CSF runs 20 TRs (40 at the
+two lowest B1 levels), gray and white matter 6 (settled by then, see n_tr).
 One file per column in results/ext/phantom/runs (resumable; --force recomputes).
 Outputs: results/ext/phantom/summary.csv, figures P1-P5, the S0 curve and the residual against B1 in
 figures/ext/phantom.
@@ -43,8 +43,12 @@ G = load_g_opt(N, P)                    # a property of the pulse, the same for 
 
 
 def n_tr(col):
-    """TRs simulated for a column. CSF needs 20 to settle; gray and white matter have
-    settled by TR 6 (Part A), so their Part B columns stop there."""
+    """TRs simulated for a column. CSF needs 20 to settle, and 40 at the two lowest B1
+    levels (weaker pulses leave more memory from TR to TR: at B1 = 0.85 its S0 is still
+    1.2 % off at TR 20). Gray and white matter have settled by TR 6 (S0 within 0.5 % at
+    B1 = 0.85 and 1.15), so their Part B columns stop there."""
+    if col["tissue"] == "CSF" and col["b1_scale"] < 0.9:
+        return 40
     return N_TR if col["tissue"] == "CSF" or col["b1_scale"] == 1.0 else 6
 
 
@@ -92,7 +96,7 @@ def run_all(columns, workers, force=False):
         for c in todo:
             groups.setdefault((c["tissue"], n_tr(c)), []).append(c)
         for (_, trs), cs in groups.items():
-            size = 2 if trs == N_TR else 3
+            size = {40: 1, N_TR: 2}.get(trs, 3)
             jobs += [(mode, cs[i:i + size]) for i in range(0, len(cs), size)]
     jobs.sort(key=lambda j: -(j[0] is not None) * n_tr(j[1][0]) * len(j[1]))     # longest first
     print(f"{len(jobs)} simulations to run", flush=True)
@@ -121,8 +125,9 @@ def signals(mode, col, tr):
 
 
 def model_factor(mode, tr):
-    """r_k = S_k / S0 of the shared correction model: gray matter, b1_scale = 1."""
-    S, S0 = signals(mode, column("GM"), tr)
+    """r_k = S_k / S0 of the shared correction model: gray matter, b1_scale = 1.
+    Simulated for N_TR = 20 TRs and constant long before that, so TR 40 uses TR 20."""
+    S, S0 = signals(mode, column("GM"), min(tr, N_TR))
     return S / S0
 
 
@@ -149,19 +154,21 @@ def analyse(mode, col, tr, part="A"):
                 residual_mean_pct=100 * (corr.mean() - 1))
 
 
-# Part B. "Settled" is TR 6 for gray and white matter and TR 20 for CSF.
-SETTLED = {"CSF": N_TR, "GM": 6, "WM": 6}
-
-
-def pass_tr(tissue, settled):
-    return SETTLED[tissue] if settled else 1
+# Part B. "Settled" is TR 6 for gray and white matter and the last TR for CSF (20 or 40).
+def pass_tr(col, settled):
+    if not settled:
+        return 1
+    return n_tr(col) if col["tissue"] == "CSF" else 6
 
 
 def residual(mode, col, settled):
     """S_corr / S0 - 1 (%) per slice, S0 = the column's own (same tissue and B1)."""
-    tr = pass_tr(col["tissue"], settled)
+    tr = pass_tr(col, settled)
     S, S0 = signals(mode, col, tr)
     return 100 * (S / model_factor(mode, tr) / S0 - 1)
+
+
+TR_LABEL = {"CSF": "20-40", "GM": "6", "WM": "6"}
 
 
 def h4_table():
@@ -177,7 +184,7 @@ def h4_table():
                 for name, sel in groups.items():
                     y = R[:, sel].mean(axis=1)
                     d = np.diff(y)
-                    rows.append(dict(order=mode, TR_number=pass_tr(t, settled), tissue=t, slices=name,
+                    rows.append(dict(order=mode, TR_number=TR_LABEL[t] if settled else "1", tissue=t, slices=name,
                                      pearson_r=float(np.corrcoef(b, y)[0, 1]),
                                      monotonic=bool(np.all(d < 0) or np.all(d > 0)),
                                      **{f"b1_{x:g}": float(v) for x, v in zip(b, y)}))
@@ -250,7 +257,7 @@ def figure_p5():
             top.plot(x, b1, color=INK2, lw=2)
             top.axhline(1, color="#c2c2c2", lw=1)
             top.set(xlim=(0, 3 * W), ylim=(0.8, 1.2), xticks=[], yticks=[0.85, 1, 1.15])
-            top.set_title(f"{mode}, {'settled (CSF TR 20, others TR 6)' if settled else 'first pass (TR 1)'}")
+            top.set_title(f"{mode}, {'settled (CSF TR 20-40, others TR 6)' if settled else 'first pass (TR 1)'}")
             top.spines[["top", "right"]].set_visible(False)
             R = np.column_stack([residual(mode, c, settled) for c in cols])
             im = ax.imshow(display_image(R, cols, W, b1), cmap=DIV, vmin=-6, vmax=6, aspect="auto",
@@ -276,7 +283,7 @@ def figure_p5():
                         color=COL[t], label=f"{NAMES[t]}, slice 6")
                 ax.plot(B1_LEVELS, R[:, 6], lw=1.6, ls="--", color=COL[t], label=f"{NAMES[t]}, slice 7")
             ax.axhline(0, color=INK2, lw=1)
-            ax.set_title(f"{mode}, {'settled (CSF TR 20, others TR 6)' if settled else 'first pass (TR 1)'}")
+            ax.set_title(f"{mode}, {'settled (CSF TR 20-40, others TR 6)' if settled else 'first pass (TR 1)'}")
             style(ax)
         axes[i, 0].set_ylabel("error after correction (%)")
     for ax in axes[1]:
@@ -345,7 +352,7 @@ if __name__ == "__main__":
     run_all(part_a_columns() + [c for c in part_b_columns() if c["b1_scale"] != 1.0], args.workers, args.force)
     print(f"runtime this call: {time.perf_counter() - t0:.0f} s")
     rows = [analyse(m, c, tr) for tr in PASSES for m in MODES for c in part_a_columns()]
-    rows += [analyse(m, c, pass_tr(c["tissue"], ss), "B")
+    rows += [analyse(m, c, pass_tr(c, ss), "B")
              for ss in (False, True) for m in MODES for c in part_b_columns()]
     write_csv("summary.csv", rows)
     h4 = h4_table()
@@ -360,6 +367,6 @@ if __name__ == "__main__":
         print(f"{r['part']} {r['TR_number']:2d} {r['order'][:3]} {r['tissue']:>3} {r['b1_scale']:.4f} " + " ".join(f(r[c]) for c in cols))
     print("H4: residual (%) at each B1 level")
     for r in h4:
-        print(f"{r['order'][:3]} TR{r['TR_number']:2d} {r['tissue']:>3} {r['slices']:<10} r={r['pearson_r']:+.3f}"
+        print(f"{r['order'][:3]} TR{r['TR_number']:<5} {r['tissue']:>3} {r['slices']:<10} r={r['pearson_r']:+.3f}"
               f" {'mono' if r['monotonic'] else 'NOT mono':8} "
               + " ".join(f"{r[f'b1_{x:g}']:+6.2f}" for x in B1_LEVELS))
