@@ -8,35 +8,35 @@ revision 0
 
 [DEFINITIONS]
 AdcRasterTime 1e-07 
-BlockDurationRaster 1e-05 
-GradientRasterTime 1e-05 
+BlockDurationRaster 5e-06 
+GradientRasterTime 5e-06 
 RadiofrequencyRasterTime 1e-06 
-TotalDuration 0.02101 
+TotalDuration 0.021005 
 
 # Format of blocks:
 # NUM DUR RF  GX  GY  GZ  ADC  EXT
 [BLOCKS]
-1 602   1   0   0   1  0  0
-2  38   0   0   0   2  0  0
-3 260   0   0   0   0  0  0
-4 602   2   0   0   3  0  0
-5 599   0   0   0   0  0  0
+1 1202   1   0   0   1  0  0
+2  69   0   0   0   2  0  0
+3 529   0   0   0   0  0  0
+4 1202   2   0   0   3  0  0
+5 1199   0   0   0   0  0  0
 
 # Format of RF events:
 # id ampl. mag_id phase_id time_shape_id center delay freqPPm phasePPM freq phase use
 # ..   Hz      ..       ..            ..     us    us     ppm  rad/MHz   Hz   rad  ..
 # Field "use" is the initial of: excitation refocusing inversion saturation preparation other undefined
 [RF]
-1      350.894 1 2 0 3000 10 0 0 0 1.5708 e
-2      701.787 1 2 0 3000 10 0 0 0 0 r
+1      350.894 1 2 0 3000 5 0 0 0 1.5708 e
+2      701.787 1 2 0 3000 5 0 0 0 0 r
 
 # Format of trapezoid gradients:
 # id amplitude rise flat fall delay
 # ..      Hz/m   us   us   us    us
 [TRAP]
- 1       266667  10 6000  10   0
- 2 -2.50833e+06  60  260  60   0
- 3       193333  10 6000  10   0
+ 1       266667   5 6000   5   0
+ 2 -2.54392e+06  30  285  30   0
+ 3       193333   5 6000   5   0
 
 # Sequence Shapes
 [SHAPES]
@@ -4877,4 +4877,4 @@ num_samples 6000
 # It can be reproduced/verified with md5sum if the file trimmed to the position right above [SIGNATURE]
 # The new line character preceding [SIGNATURE] BELONGS to the signature (and needs to be stripped away for recalculating/verification)
 Type md5
-Hash 105a0f5da35010c6d6ae2e83f913c7f4
+Hash 4732f2368a06e5c03845fdd5f93f65e8

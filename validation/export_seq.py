@@ -13,8 +13,8 @@ parser=argparse.ArgumentParser()
 parser.add_argument('--offset-sign',type=int,choices=[-1,1],default=1)
 args=parser.parse_args()
 # Idealized high slew for numerical validation, not a clinical scanner prescription.
-R=10e-6
-system=pp.Opts(max_grad=60,grad_unit='mT/m',max_slew=1000,slew_unit='T/m/s',gamma=GBAR,rf_raster_time=1e-6,grad_raster_time=R,block_duration_raster=R,rf_dead_time=0,rf_ringdown_time=0)
+R=5e-6
+system=pp.Opts(max_grad=60,grad_unit='mT/m',max_slew=2000,slew_unit='T/m/s',gamma=GBAR,rf_raster_time=1e-6,grad_raster_time=R,block_duration_raster=R,rf_dead_time=0,rf_ringdown_time=0)
 (OUT/'sequences').mkdir(parents=True,exist_ok=True)
 rows=[]
 for name in ['V0_n3']+[f'{v}_n{n}' for v in ('V1','V2','V3','V4_before','V4') for n in (2,3,4)]:
@@ -31,7 +31,7 @@ for name in ['V0_n3']+[f'{v}_n{n}' for v in ('V1','V2','V3','V4_before','V4') fo
         _,a=sinc_pulse(n,P['tau'],P['dt'])
         samples=np.repeat(a,round(P['dt']/system.rf_raster_time))
         freq=args.offset_sign*grad*zk
-        rf=pp.make_arbitrary_rf(samples,flip_angle=np.deg2rad(flip),dwell=system.rf_raster_time,delay=R,freq_offset=freq,phase_offset=np.deg2rad(phase)-2*np.pi*freq*tp/2,system=system,use='excitation' if flip==90 else 'refocusing')
+        rf=pp.make_arbitrary_rf(samples,flip_angle=np.deg2rad(flip),dwell=system.rf_raster_time,delay=R,freq_offset=freq,phase_offset=np.deg2rad(phase),system=system,use='excitation' if flip==90 else 'refocusing')
         gz=pp.make_trapezoid('z',amplitude=grad,flat_time=tp,rise_time=R,fall_time=R,system=system)
         add(rf,gz)
     def excite(zk):

@@ -45,7 +45,7 @@ for file in files
     z=vec(readdlm(joinpath(out,"sequences",name*"_z.csv"),Float64)); n=length(z)
     obj=Phantom(x=zeros(n),y=zeros(n),z=z,ρ=ones(n),T1=fill(.809,n),T2=fill(.101,n))
     seq=read_seq(joinpath(out,"sequences",file))
-    params=Dict{String,Any}("gpu"=>false,"precision"=>"f64","Δt"=>1e-5,"Δt_rf"=>1e-6,"return_type"=>"state")
+    params=Dict{String,Any}("gpu"=>false,"precision"=>"f64","Δt"=>1e-6,"Δt_rf"=>2.5e-7,"return_type"=>"state")
     state=simulate(obj,seq,Scanner();sim_params=params)
     println(name," state: ",typeof(state)," properties: ",propertynames(state))
     mx,my,mz=components(state,n)
