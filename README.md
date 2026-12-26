@@ -23,6 +23,7 @@ This README is updated after each stage.
 | ext | Model-based crosstalk correction with a mismatched model (Part B, B-steady) | done |
 | ext | Crosstalk decomposition: neighbours' 90° vs 180° | done |
 | ext | Hamming-windowed sinc vs the paper's plain sinc | done |
+| ext | Digital phantom: three tissues, B1 error, synthetic brain images | done |
 
 ### Key findings so far
 
@@ -48,6 +49,9 @@ All numbers below are for $N_S$ = 13 and a 20 % gap, as a percentage of the sing
    - It does not absorb a 10 % B1 error or a ±0.05 error in the 180° gradient scale (residual CV up to 2–5 % for ±2π).
 7. **Numerics.** The exact slice-offset RF method (`method='frame'`) removes the $\Delta t^2$ phase error for off-centre slices. A slice at 60 mm gives exactly 100.0000 % of $S_0$.
 8. **Hamming window.** It removes the far sidelobes but widens the slice edges, so it is not better by default. At equal slice width, ±4π improves (sequential loss 6.1 % → 3.5 %), ±2π is about unchanged and ±3π gets slightly worse (4.2 % → 5.6 %). With Hamming the best pulse is therefore ±4π, not the paper's ±3π.
+9. **Digital phantom (±3π).**
+   - The interleaved odd/even gap of the first pass grows with T1: white matter 6.7, gray matter 7.0, CSF 8.0 pp.
+   - One gray-matter correction leaves at most 0.3 % error in white matter and 1.6 % in CSF when B1 is right, but up to 9.5 % when B1 is 15 % too high.
 
 ---
 
@@ -57,7 +61,7 @@ All numbers below are for $N_S$ = 13 and a 20 % gap, as a percentage of the sing
 python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r requirements.txt     # Windows; use .venv/bin/python elsewhere
 
-# tests (94 tests, about 3 minutes; test_core needs the sweep results)
+# tests (112 tests, about 3 minutes; test_core and test_phantom need the saved results)
 .venv/Scripts/python.exe -m pytest -v -s tests
 
 # experiments: run from the project root, as modules
@@ -78,6 +82,8 @@ python -m venv .venv
 .venv/Scripts/python.exe -m experiments.ext_correction        # about 25 minutes with B-steady, resumable (--n 2 / --n 3 to split Part B)
 .venv/Scripts/python.exe -m experiments.ext_decomposition     # about 12 minutes, resumable (--n N to split)
 .venv/Scripts/python.exe -m experiments.ext_window            # Hamming window, resumable (--n N to split, --plot: tables and figures only)
+.venv/Scripts/python.exe -m experiments.ext_phantom           # digital phantom, Parts A and B, resumable (--workers N, default 8)
+.venv/Scripts/python.exe -m experiments.ext_phantom_images    # synthetic brain images (Part C); reads the Part A and B runs
 ```
 
 ```
@@ -97,11 +103,14 @@ src/runner.py       run one configuration and save it (resumable); used by the s
 results/sens/       sensitivity runs and verdicts.json
 results/rule/       one-rule g scan runs (Stage 11a wrap-up); best rule stored as paper_fit_rule in g180.json
 results/core_fit/   NS 13 runs with the paper-fit g values
+src/phantom.py      phantom tissues (T1, T2, sources), B1 levels, columns, display image
+src/synth.py        synthetic images: BrainWeb plane or ellipse fallback, tissue lookup
 src/ext.py          multi-TR runs with per-TR S and D (extensions)
 results/ext/runs/        steady-state and T1-sweep runs (E5, E6, B-steady)
 results/ext/correction/  correction runs and summary.json
 results/ext/decomp/      90/180 decomposition runs, Mz before the target, summary.json
 results/ext/window/      Hamming runs (one file per n), g values, tables.md
+results/ext/phantom/     phantom runs (one file per column), summary.csv, h4_residual_vs_b1.csv
 figures/            one folder or file set per stage: figures/core, figures/sens, figures/ext
 ```
 
@@ -1003,9 +1012,101 @@ The curves cross, so neither pulse wins everywhere. For ±3π the default plain-
 
 ---
 
+## Extension: digital phantom (three tissues, B1 error, synthetic images)
+
+`src/phantom.py`, `src/synth.py`, `experiments/ext_phantom.py`, `experiments/ext_phantom_images.py`, `tests/test_phantom.py` (11 tests), `tests/test_synth.py` (7 tests).
+Settings: n = 3, $g$ = 0.675, $N_S$ = 13, gap 20 %, both orders.
+
+**Question.** Does a crosstalk correction made for gray matter still work in other tissues, and when B1 is wrong?
+
+**Model.** Each pixel column along $z$ holds one tissue and one B1 scale. Columns do not interact, so one simulated column per tissue and B1 level is enough.
+`run_multislice(..., columns=[...])` runs several columns in one call. Without `columns` it behaves as before.
+
+| tissue | T1 / T2 (ms) | source |
+|---|---|---|
+| CSF | 4300 / 2000 | Hopkins et al. 1986, [doi 10.1002/mrm.1910030214](https://doi.org/10.1002/mrm.1910030214) (abstract only; T2 was measured at 6.25 and 25.4 MHz, so its use at 1 T is an extrapolation) |
+| gray matter | 809 / 101 | Sakai et al. 2006 (the reproduced paper) |
+| white matter | 680 / 92 | Bottomley et al. 1984, [doi 10.1118/1.595535](https://doi.org/10.1118/1.595535), as quoted in O'Reilly & Webb 2022, [doi 10.1002/mrm.29009](https://doi.org/10.1002/mrm.29009) |
+
+**Measures.** $S_0$ is the single-slice signal of the same tissue, B1 and TR number. Every tissue is corrected with the gray-matter, B1 = 1 factors of the same order and TR:
+
+```math
+r_k = \left(\frac{S_k}{S_0}\right)_{\text{gray, } B_1 = 1}, \qquad \text{residual}_k = \frac{S_k / r_k}{S_0} - 1.
+```
+
+**Settling.** The proposal's 6 TRs are enough for gray and white matter ($S_0$ within 0.11 % of TR 20 at B1 = 1), but not for CSF (8 % off).
+CSF therefore ran for 20 TRs, and for 40 TRs at the two lowest B1 levels.
+
+### Verdicts
+
+The limits were set in the proposal, before the runs, and were not changed.
+
+| | hypothesis | verdict | evidence |
+|---|---|---|---|
+| H1 | First-pass interleaved odd/even gap is largest in CSF and smallest in white matter; sequential slices 2–13 stay within 0.2 pp | **confirmed** | gap 8.04 (CSF), 6.96 (gray), 6.66 pp (white); sequential range ≤ 0.14 pp |
+| H2 | Odd/even difference below about 0.5 pp at TR 6 | **not confirmed as written** | gray 0.61, white 0.58 pp; CSF 0.07 pp but not settled (0.82 at TR 20). Without the end slices 1 and 13 the settled difference is ≤ 0.02 pp |
+| H3 | Residual CV above 0.5 % in CSF and white matter for the interleaved first pass, below 0.5 % for sequential and steady state | **not confirmed as written** | interleaved first pass: CSF 0.60 %, white only 0.17 %. CSF at TR 6: 0.61 / 0.63 % (not settled); at TR 20: 0.27 / 0.20 %. All other cases ≤ 0.09 % |
+| H4 | The residual follows B1 in every order and pass | **confirmed** | mean residual falls monotonically with B1 in all 12 cases, $r$ = −0.96 to −0.99 |
+
+### Part A: three tissues, B1 = 1
+
+| first pass | CSF | gray | white |
+|---|---|---|---|
+| interleaved, odd slices (% of $S_0$) | 99.98 | 99.92 | 99.91 |
+| interleaved, even slices (% of $S_0$) | 91.94 | 92.95 | 93.25 |
+| sequential, all slices (% of $S_0$) | 96.09 | 95.83 | 95.82 |
+
+- **Why tissue matters in interleaved order:** the damage of an even slice recovers for 210–245 ms, which helps short-T1 tissue more. In sequential order only 35 ms pass, so tissue hardly matters.
+- **End slices:** slices 1 and 13 have one neighbour each and are both odd, which keeps the odd mean higher in steady state.
+- **A low CV is not the same as a correct signal:** settled CSF is even across slices but stays 1.4 % (interleaved) or 1.0 % (sequential) too dark after the correction.
+
+![per slice](figures/ext/phantom/P3_per_slice.png)
+![residual](figures/ext/phantom/P4_residual.png)
+
+### Part B: B1 scale 0.85–1.15
+
+Residual of slice 6 in interleaved order (%):
+
+| | B1 0.85 | B1 1.00 | B1 1.15 |
+|---|---|---|---|
+| first pass: CSF / gray / white | +3.3 / +3.6 / +3.7 | −1.1 / 0 / +0.3 | −9.5 / −6.8 / −6.1 |
+| settled: CSF / gray / white | +1.3 / +2.2 / +2.3 | −1.5 / 0 / +0.2 | −9.4 / −5.3 / −4.8 |
+
+- A higher B1 makes the neighbours' pulses disturb more of the slice than the model assumes, so the corrected slice stays too dark. A lower B1 does the opposite.
+- Slices without crosstalk (slice 1, and the interleaved odd slices, on the first pass) stay within 0.1 % at every B1.
+- $S_0$ has the same B1 as the slice, so the direct effect of B1 on brightness is not part of the residual.
+
+![residual against B1](figures/ext/phantom/P5b_residual_vs_b1.png)
+
+### Part C: synthetic images built from the 1D crosstalk model
+
+Each pixel of one BrainWeb plane ($z$ = +18 mm) takes the simulated signal of its tissue. These are not simulated acquisitions.
+
+![first pass](figures/ext/phantom/synthetic/C1_first_pass.png)
+![correction](figures/ext/phantom/synthetic/C4_corrected.png)
+![B1 error](figures/ext/phantom/synthetic/C5_b1_residual.png)
+
+**Getting the anatomy.** The BrainWeb file is not in the repository. To rebuild the images:
+1. Open the [BrainWeb normal brain page](https://brainweb.bic.mni.mcgill.ca/anatomic_normal.html) and choose Download for the *Discrete Model*.
+2. Choose format *raw byte (unsigned)* and compression *none*.
+3. Save the file as `data/brainweb/phantom_1.0mm_normal_crisp.rawb` (7 109 137 bytes).
+
+Without the file, the script draws an ellipse phantom and says so in the figure titles.
+Labels used: 1 = CSF, 2 = gray matter, 3 = white matter; everything else has no signal.
+BrainWeb asks users to cite Cocosco et al. 1997 (NeuroImage 5(4), part 2/4, S425), Kwan et al. 1999 (IEEE Trans Med Imaging 18(11):1085–97) and Kwan et al. 1996 (VBC'96, LNCS 1131, 135–140).
+
+**Limits.**
+- The model is 1D: tissue is uniform along $z$, and every slice shows the same anatomy.
+- Proton density is 1 for every tissue, spoiling is ideal, and CSF does not flow.
+- The images have no readout, noise or blurring (`synth_images` can add noise and a k-space cut; both are off).
+- B1 varies linearly from left to right, which is simpler than a real B1 map.
+- A full 3D simulation (e.g. KomaMRI) is future work.
+
+---
+
 ## Test summary
 
-`pytest -v -s tests`: 94 tests.
+`pytest -v -s tests`: 112 tests.
 - `test_bloch.py`: 7 tests
 - `test_pulses.py`: 14 tests
 - `test_sequence.py`: 18 tests
@@ -1017,5 +1118,7 @@ The curves cross, so neither pulse wins everywhere. For ±3π the default plain-
 - `test_b1_scale.py`: 5 tests
 - `test_decomposition.py`: 5 tests
 - `test_window.py`: 11 tests
+- `test_phantom.py`: 11 tests
+- `test_synth.py`: 7 tests
 
 The tests that compare with saved runs bit for bit (in `test_b1_scale.py` and `test_decomposition.py`) can fail on a different machine through rounding (relative difference about 4e-16).
