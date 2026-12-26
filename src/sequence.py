@@ -62,7 +62,7 @@ def excite(M, zt, n, zk, P, rephase_frac=0.5, b1_scale=1.0, play=True, window="n
 
 
 def spin_echo(M, zt, n, zk, g, P, K=K, rephase_frac=0.5, b1_scale=1.0,
-              play_90=True, play_180=True, window="none"):
+              play_90=True, play_180=True, window="none", window180=None):
     """One TR of a spin echo. Times are measured from the centre of the 90:
       90 (-Tp/2..Tp/2) | rephase | relax to the 180 start | crush |
       180 about x with g*G90 (TE/2 +- Tp/2) | crush | relax to TE -> echo |
@@ -73,12 +73,13 @@ def spin_echo(M, zt, n, zk, g, P, K=K, rephase_frac=0.5, b1_scale=1.0,
     flip angles scale with it: 90 -> b1_scale*90, 180 -> b1_scale*180.
     play_90, play_180: False skips that pulse's RF (its gradient lobes and its time,
     with relaxation, remain); used to split the crosstalk into 90 and 180 parts.
-    window: RF envelope window of both pulses, see pulses.sinc_pulse."""
+    window: RF envelope window of both pulses, see pulses.sinc_pulse.
+    window180: a different window for the 180 only (None: same as window)."""
     Tp = 2 * n * P['tau']
     assert P['TE'] / 2 - Tp >= 0, "pulses overlap: TE/2 < Tp"
     assert P['TRmin'] - P['TE'] - Tp / 2 >= 0, "TRmin too short"
     nz = M.shape[1] // K
-    shape, G = sinc_pulse(n, P['tau'], P['dt'], window), g90(P)
+    shape, G = sinc_pulse(n, P['tau'], P['dt'], window180 or window), g90(P)
     M = excite(M, zt, n, zk, P, rephase_frac, b1_scale, play_90, window)
     M = relax(M, P['TE'] / 2 - Tp, P)
     M = crush(M, nz, K)
@@ -209,7 +210,7 @@ def order(NS, mode):
 def run_multislice(NS, gap, n, mode, g, P, K=K, spoil=True, n_TR=1,
                    reset_each_slice=False, snapshot_before=False, z=Z_MULTI,
                    rephase_frac=0.5, region="nominal", b1_scale=1.0,
-                   neighbour_mode="full", target=None, window="none"):
+                   neighbour_mode="full", target=None, window="none", window180=None):
     """Multislice spin echo: one magnetisation state M for the whole object, so every
     slice's 90 and 180 also act on the neighbouring slices (their sidelobes and the
     180's wide refocusing band). That partially saturates or inverts the neighbours'
@@ -225,6 +226,7 @@ def run_multislice(NS, gap, n, mode, g, P, K=K, spoil=True, n_TR=1,
     target slice always plays its full sequence. Splits the crosstalk on the target
     into the part caused by the neighbours' 90s and the part caused by their 180s.
     window: RF envelope window of every pulse, see pulses.sinc_pulse.
+    window180: a different window for the 180s only (None: same as window).
     Returns dict: per_tr = [{k: (S, D)} for each TR]; for the last TR: mz_before
     {k: voxel-averaged Mz before slice k} (if snapshot_before), profiles
     {k: echo |Mxy(z)|} and echoes {k: voxel-averaged echo M (3 x Nz)}; z; centres;
@@ -247,7 +249,7 @@ def run_multislice(NS, gap, n, mode, g, P, K=K, spoil=True, n_TR=1,
             M_echo, M = spin_echo(M, zt, n, centres[k], g, P, K, rephase_frac, b1_scale,
                                   play_90=full or neighbour_mode == "90only",
                                   play_180=full or neighbour_mode == "180only",
-                                  window=window)
+                                  window=window, window180=window180)
             Me = voxel_avg(M_echo, K)
             res[k] = slice_metrics(Me, z, centres[k], P['thk'], region)
             if last:

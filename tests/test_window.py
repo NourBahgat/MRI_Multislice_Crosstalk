@@ -9,7 +9,7 @@ import pytest
 from src.bloch import P, apply_rf
 from src.pulses import sinc_pulse
 from src.results_io import RUNS, run_key
-from src.sequence import Z_GRID as z, equilibrium, excite, load_g_opt, run_multislice
+from src.sequence import Z_GRID as z, equilibrium, excite, load_g_opt, run_multislice, spin_echo
 
 NS = (2, 3, 4)
 
@@ -59,3 +59,19 @@ def test_none_reproduces_saved_run():
     res = run_multislice(3, 0.2, 3, "interleaved", load_g_opt(3, P), P, window="none")["per_tr"][0]
     for k, (S, D) in res.items():
         assert abs(S / saved[str(k)]["S"] - 1) < 1e-9 and abs(D / saved[str(k)]["D"] - 1) < 1e-9
+
+
+# 5. window180 sets the window of the 180 only.
+def test_window180_same_as_both():
+    M = equilibrium(z.size, P)
+    a = spin_echo(M, z, 3, 0.0, 0.6, P, 1, window="hamming")
+    b = spin_echo(M, z, 3, 0.0, 0.6, P, 1, window="hamming", window180="hamming")
+    assert all(np.array_equal(x, y) for x, y in zip(a, b))
+
+
+def test_window180_leaves_the_90_alone():
+    # With the 180 not played, window180 must have no effect; with it played, it must.
+    M = equilibrium(z.size, P)
+    off = [spin_echo(M, z, 3, 0.0, 0.6, P, 1, play_180=False, window180=w)[0] for w in (None, "hamming")]
+    on = [spin_echo(M, z, 3, 0.0, 0.6, P, 1, window180=w)[0] for w in (None, "hamming")]
+    assert np.array_equal(*off) and not np.allclose(*on)

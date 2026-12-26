@@ -48,6 +48,9 @@ All numbers below are for $N_S$ = 13 and a 20 % gap, as a percentage of the sing
    - It does not absorb a 10 % B1 error or a ±0.05 error in the 180° gradient scale (residual CV up to 2–5 % for ±2π).
 7. **Numerics.** The exact slice-offset RF method (`method='frame'`) removes the $\Delta t^2$ phase error for off-centre slices. A slice at 60 mm gives exactly 100.0000 % of $S_0$.
 8. **Hamming window.** It removes the far sidelobes but widens the slice edges, so it is not better by default. At equal slice width, ±4π improves (sequential loss 6.1 % → 3.5 %), ±2π is about unchanged and ±3π gets slightly worse (4.2 % → 5.6 %). With Hamming the best pulse is therefore ±4π, not the paper's ±3π.
+   - This holds in steady state too (sequential loss: ±4π 3.8 %, ±3π 5.7 %).
+   - 98.5–99.6 % of the crosstalk with Hamming still comes from the neighbours' 180°.
+   - Windowing only the 180° keeps the ±4π gain, but at equal slice width it makes ±2π and ±3π worse.
 
 ---
 
@@ -57,7 +60,7 @@ All numbers below are for $N_S$ = 13 and a 20 % gap, as a percentage of the sing
 python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r requirements.txt     # Windows; use .venv/bin/python elsewhere
 
-# tests (94 tests, about 3 minutes; test_core needs the sweep results)
+# tests (96 tests, about 3 minutes; test_core needs the sweep results)
 .venv/Scripts/python.exe -m pytest -v -s tests
 
 # experiments: run from the project root, as modules
@@ -78,6 +81,7 @@ python -m venv .venv
 .venv/Scripts/python.exe -m experiments.ext_correction        # about 25 minutes with B-steady, resumable (--n 2 / --n 3 to split Part B)
 .venv/Scripts/python.exe -m experiments.ext_decomposition     # about 12 minutes, resumable (--n N to split)
 .venv/Scripts/python.exe -m experiments.ext_window            # Hamming window, resumable (--n N to split, --plot: tables and figures only)
+.venv/Scripts/python.exe -m experiments.ext_window_more       # Hamming: steady state, 180 only, decomposition; run ext_window first (--n N, --plot)
 ```
 
 ```
@@ -937,7 +941,7 @@ The 'full' runs match `results/core` exactly.
 
 ## Extension: Hamming-windowed sinc
 
-`experiments/ext_window.py`, `tests/test_window.py` (11 tests); runs and full tables in `results/ext/window/` ([tables.md](results/ext/window/tables.md)).
+`experiments/ext_window.py`, `tests/test_window.py` (13 tests); runs and full tables in `results/ext/window/` ([tables.md](results/ext/window/tables.md)).
 
 **Why.** The paper uses a plain sinc, cut off abruptly after $n$ lobes. The cut creates sidelobes (ripples) outside the slice. Multiplying by a window that fades the pulse out smoothly is a common way to reduce them:
 
@@ -999,13 +1003,65 @@ The curves cross, so neither pulse wins everywhere. For ±3π the default plain-
 
 ![slice 7](figures/ext/window_profiles.png)
 
-**Limits.** First pass only (no steady state), and the same window on both pulses. $G_{90}$ was not re-tuned, so the Hamming 90° slice is 3–8 % wider than the plain one.
+**Limits.** The results above are first pass only, with the same window on both pulses; the next section lifts both limits. $G_{90}$ was not re-tuned, so the Hamming 90° slice is 3–8 % wider than the plain one.
+
+### Follow-up: steady state, window on the 180° only, decomposition
+
+`experiments/ext_window_more.py`; runs in `results/ext/window/more_n*.json`, tables in [more.md](results/ext/window/more.md). All runs use $N_S$ = 13 and a 20 % gap. "Hamming" means the `same_width` set. Values are mean % of $S_0$ / CV %.
+
+![follow-up](figures/ext/window_more.png)
+
+**1. Steady state ($n_\text{TR}$ = 6).** Each run is normalised to its own single slice at the same TR.
+
+| n | order | plain, TR 1 | Hamming, TR 1 | plain, TR 6 | Hamming, TR 6 |
+|---|---|---|---|---|---|
+| 2 | int | 88.44 / 14.26 | 88.24 / 14.76 | 85.46 / 3.17 | 87.30 / 2.93 |
+| 2 | seq | 84.40 / 5.55 | 85.11 / 5.26 | 83.24 / 5.37 | 85.71 / 4.85 |
+| 3 | int | 96.70 / 3.74 | 95.60 / 5.05 | 95.89 / 0.86 | 94.90 / 1.07 |
+| 3 | seq | 95.83 / 1.31 | 94.42 / 1.78 | 95.44 / 1.30 | 94.31 / 1.68 |
+| 4 | int | 95.19 / 5.58 | 97.27 / 3.05 | 93.14 / 1.49 | 96.58 / 0.71 |
+| 4 | seq | 93.94 / 1.94 | 96.54 / 1.08 | 92.53 / 2.06 | 96.21 / 1.07 |
+
+- **The best pulse does not change in steady state:** ±3π for the plain sinc, ±4π for Hamming, in both orders. The ±4π gain from the window grows slightly (sequential +2.6 pp in the first pass, +3.7 pp at TR 6).
+- **The best order does change, as for the plain sinc.** In the first pass, sequential is the more uniform order, which is why the paper recommends it. At TR 6, interleaved has both the higher mean and the lower CV, for every pulse with either window.
+- **Convergence.** From TR 5 to TR 6 the Hamming mean moves by less than 0.1 pp for ±3π and ±4π. For ±2π it still moves by 0.4 pp, so those values are less settled.
+
+**2. Window on the 180° only** (plain 90°, first pass; new switch `window180` in `spin_echo` and `run_multislice`).
+
+| n | order | plain | Hamming, both | 180° only, same width | 180° only, $g$ of "both" |
+|---|---|---|---|---|---|
+| 2 | int | 88.44 / 14.26 | 88.24 / 14.76 | 81.09 / 25.74 | 88.76 / 14.02 |
+| 2 | seq | 84.40 / 5.55 | 85.11 / 5.26 | 76.09 / 9.44 | 85.82 / 4.96 |
+| 3 | int | 96.70 / 3.74 | 95.60 / 5.05 | 93.36 / 7.85 | 95.66 / 4.98 |
+| 3 | seq | 95.83 / 1.31 | 94.42 / 1.78 | 91.54 / 2.78 | 94.50 / 1.75 |
+| 4 | int | 95.19 / 5.58 | 97.27 / 3.05 | 97.46 / 2.82 | 97.24 / 3.08 |
+| 4 | seq | 93.94 / 1.94 | 96.54 / 1.08 | 96.79 / 1.00 | 96.51 / 1.09 |
+
+- **At the same $g$, windowing only the 180° gives almost the same result as windowing both** (within 0.1 pp for ±3π and ±4π, 0.7 pp for ±2π). This is what the decomposition predicts: the 90°'s window hardly matters for the crosstalk itself.
+- **At equal slice width, only ±4π keeps the gain** (96.79 vs 96.54 % for both, sequential). ±3π and ±2π get worse than the plain sinc.
+- **Why.** The echo width depends on both pulses. The plain 90° slice is narrower than the Hamming one, so the 180° has to be wider to reach the same echo width: $g$ falls from 0.500 to 0.445 for ±2π and from 0.560 to 0.525 for ±3π. A wider 180° means more crosstalk. For ±4π, $g$ barely changes (0.610 to 0.620).
+
+**3. Decomposition with Hamming on both pulses** (first pass; same method and targets as the plain sinc). Losses in % of $S_0$.
+
+| n | order (target) | loss_full | loss_90 | loss_180 | 180 share | plain sinc |
+|---|---|---|---|---|---|---|
+| 2 | int (6) | 25.307 | 0.111 | 24.919 | 99.6 % | 98.8 % |
+| 2 | seq (7) | 16.155 | 0.073 | 15.909 | 99.5 % | 98.9 % |
+| 3 | int (6) | 9.445 | 0.082 | 9.462 | 99.1 % | 98.4 % |
+| 3 | seq (7) | 6.062 | 0.054 | 6.069 | 99.1 % | 98.4 % |
+| 4 | int (6) | 5.840 | 0.087 | 5.862 | 98.5 % | 98.8 % |
+| 4 | seq (7) | 3.762 | 0.058 | 3.773 | 98.5 % | 98.8 % |
+
+- **The 180° is still responsible for almost everything.** The window lowers the small 90° part (sequential: from 0.07–0.19 % to 0.05–0.07 %).
+- The ±4π gain comes from the 180° part, which falls from 6.54 % to 3.77 % (sequential).
+
+**Limits.** The steady-state runs use the window on both pulses, and the 180°-only and decomposition runs are first pass.
 
 ---
 
 ## Test summary
 
-`pytest -v -s tests`: 94 tests.
+`pytest -v -s tests`: 96 tests.
 - `test_bloch.py`: 7 tests
 - `test_pulses.py`: 14 tests
 - `test_sequence.py`: 18 tests
@@ -1016,6 +1072,6 @@ The curves cross, so neither pulse wins everywhere. For ±3π the default plain-
 - `test_rf_frame.py`: 12 tests
 - `test_b1_scale.py`: 5 tests
 - `test_decomposition.py`: 5 tests
-- `test_window.py`: 11 tests
+- `test_window.py`: 13 tests
 
 The tests that compare with saved runs bit for bit (in `test_b1_scale.py` and `test_decomposition.py`) can fail on a different machine through rounding (relative difference about 4e-16).
